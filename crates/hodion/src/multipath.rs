@@ -2,16 +2,17 @@
 //! backed by `noq` (`draft-ietf-quic-multipath`).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Instant;
 
+use bytes::Bytes;
 use hodion_core::{
-    CloseReason, EstimatedPathMetrics, Keypair, MultipathScheduler, PathCost, PathDirective,
-    PathHealthConfig, PathId, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
-    RedundantDeduplicator, SchedulerPolicy, SessionEvent, SessionId, SessionState, StreamIntent,
-    TransportCapabilities, evaluate_path_health,
+    CloseReason, EndpointFilterPolicy, EstimatedPathMetrics, Keypair, MultipathScheduler, PathCost,
+    PathDirective, PathHealthConfig, PathId, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
+    RecoveryPolicy, RedundantDeduplicator, SchedulerPolicy, SessionEvent, SessionId, SessionState,
+    StreamIntent, TransportCapabilities, evaluate_path_health,
 };
 use hodion_net::{NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{
@@ -23,6 +24,7 @@ use tokio::task::{AbortHandle, JoinSet};
 
 use crate::config::NodeConfig;
 use crate::error::HodionError;
+use crate::locator::PeerLocator;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const REDUNDANT_HEADER_LEN: usize = 8;
@@ -126,11 +128,13 @@ impl MultipathNodeBuilder {
             None => Keypair::generate()?,
         };
         let local_peer_id = keypair.peer_id();
-        let endpoint = if let Some(interface) = self.bind_interface {
+        let (endpoint, local_interface) = if let Some(interface) = self.bind_interface {
             let socket = bind_udp_to_interface(&interface, self.bind_addr)?;
-            MultipathEndpoint::from_udp_socket(socket, keypair, &self.multipath_config)?
+            let ep = MultipathEndpoint::from_udp_socket(socket, keypair, &self.multipath_config)?;
+            (ep, Some(interface.name))
         } else {
-            MultipathEndpoint::bind(self.bind_addr, keypair, &self.multipath_config)?
+            let ep = MultipathEndpoint::bind(self.bind_addr, keypair, &self.multipath_config)?;
+            (ep, None)
         };
         let local_addr = endpoint.local_addr()?;
 
@@ -143,6 +147,7 @@ impl MultipathNodeBuilder {
 
         Ok(MultipathNode {
             local_peer_id,
+            local_interface,
             endpoint,
             scheduler: self.scheduler,
         })
@@ -154,8 +159,17 @@ impl MultipathNodeBuilder {
 #[derive(Debug, Clone)]
 pub struct MultipathNode {
     local_peer_id: PeerId,
+    local_interface: Option<String>,
     endpoint: MultipathEndpoint,
     scheduler: SchedulerPolicy,
+}
+
+#[derive(Clone)]
+pub(crate) struct MultipathRecoveryDriver {
+    endpoint: MultipathEndpoint,
+    locator: Arc<dyn PeerLocator>,
+    filter: EndpointFilterPolicy,
+    policy: RecoveryPolicy,
 }
 
 impl MultipathNode {
@@ -180,6 +194,12 @@ impl MultipathNode {
         Ok(self.endpoint.local_addr()?)
     }
 
+    /// Returns the local interface name pinned on this node, if any.
+    #[must_use]
+    pub fn local_interface(&self) -> Option<&str> {
+        self.local_interface.as_deref()
+    }
+
     /// Connects to `remote_addr`, negotiating Multipath QUIC and pinning
     /// `remote_peer`.
     ///
@@ -194,7 +214,198 @@ impl MultipathNode {
     ) -> Result<MultipathSession, HodionError> {
         let session_id = SessionId::generate()?;
         let conn = self.endpoint.connect(remote_peer, remote_addr).await?;
-        MultipathSession::from_connection(session_id, conn, self.scheduler)
+        let local_addr = self.endpoint.local_addr()?;
+        MultipathSession::from_connection_with_recovery(
+            session_id,
+            local_addr,
+            conn,
+            self.scheduler,
+            None,
+        )
+    }
+
+    /// Resolves candidate addresses for `peer_id` via `locator`, filters them
+    /// through `filter`, and attempts to establish a mutually authenticated
+    /// Multipath QUIC session against each permitted candidate in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::NoReachableEndpoints`] if no candidate passes
+    /// `filter` or every permitted candidate fails to connect.
+    pub async fn connect_peer(
+        &self,
+        peer_id: PeerId,
+        locator: &dyn PeerLocator,
+        filter: &EndpointFilterPolicy,
+    ) -> Result<MultipathSession, HodionError> {
+        let raw_candidates = locator.resolve(&peer_id).await;
+        let allowed = filter.filter(&raw_candidates);
+        if allowed.is_empty() {
+            tracing::warn!(
+                peer_id = %peer_id.short_hex(),
+                discovered = raw_candidates.len(),
+                "no candidate endpoints permitted by filter policy"
+            );
+            return Err(HodionError::NoReachableEndpoints(peer_id));
+        }
+
+        for candidate in allowed {
+            match self.connect(peer_id, candidate.addr).await {
+                Ok(session) => return Ok(session),
+                Err(err) => {
+                    tracing::warn!(
+                        peer_id = %peer_id.short_hex(),
+                        addr = %candidate.addr,
+                        source = ?candidate.source,
+                        error = %err,
+                        "multipath candidate endpoint failed, trying next"
+                    );
+                }
+            }
+        }
+
+        Err(HodionError::NoReachableEndpoints(peer_id))
+    }
+
+    /// Connects via `locator` and `filter`, attaching an automatic
+    /// authenticated recovery driver driven by `recovery`.
+    ///
+    /// Explicit local or remote closes never trigger recovery. Total outages
+    /// (`IdleTimeout` or `TransportError`) transition the logical session
+    /// through `Active -> Recovering -> Active` while pinning the same
+    /// [`PeerId`] and preserving the same [`SessionId`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::NoReachableEndpoints`] if no candidate passes
+    /// `filter` or every permitted candidate fails initial connection.
+    pub async fn connect_peer_with_recovery(
+        &self,
+        peer_id: PeerId,
+        locator: Arc<dyn PeerLocator>,
+        filter: EndpointFilterPolicy,
+        recovery: RecoveryPolicy,
+    ) -> Result<MultipathSession, HodionError> {
+        let raw_candidates = locator.resolve(&peer_id).await;
+        let allowed = filter.filter(&raw_candidates);
+        if allowed.is_empty() {
+            tracing::warn!(
+                peer_id = %peer_id.short_hex(),
+                discovered = raw_candidates.len(),
+                "no candidate endpoints permitted by filter policy"
+            );
+            return Err(HodionError::NoReachableEndpoints(peer_id));
+        }
+
+        for candidate in allowed {
+            let session_id = SessionId::generate()?;
+            match self.endpoint.connect(peer_id, candidate.addr).await {
+                Ok(conn) => {
+                    let local_addr = self.endpoint.local_addr()?;
+                    let driver = MultipathRecoveryDriver {
+                        endpoint: self.endpoint.clone(),
+                        locator: Arc::clone(&locator),
+                        filter,
+                        policy: recovery,
+                    };
+                    return MultipathSession::from_connection_with_recovery(
+                        session_id,
+                        local_addr,
+                        conn,
+                        self.scheduler,
+                        Some(driver),
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %session_id,
+                        peer_id = %peer_id.short_hex(),
+                        addr = %candidate.addr,
+                        source = ?candidate.source,
+                        error = %err,
+                        "multipath candidate endpoint failed, trying next"
+                    );
+                }
+            }
+        }
+
+        Err(HodionError::NoReachableEndpoints(peer_id))
+    }
+
+    /// Rebinds this node's endpoint to a new UDP socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::Transport`] if rebinding fails.
+    pub fn rebind_socket(&self, socket: UdpSocket) -> Result<SocketAddr, HodionError> {
+        Ok(self.endpoint.rebind(socket)?)
+    }
+
+    /// Pins a fresh UDP socket to `interface` at `local_addr` and rebinds this
+    /// node's endpoint to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::Net`] if socket creation/pinning fails or
+    /// [`HodionError::Transport`] if rebinding fails.
+    pub fn rebind_interface(
+        &self,
+        interface: &NetworkInterface,
+        local_addr: SocketAddr,
+    ) -> Result<SocketAddr, HodionError> {
+        let socket = bind_udp_to_interface(interface, local_addr)?;
+        self.rebind_socket(socket)
+    }
+
+    /// Rebinds this node's endpoint to `socket` and records a
+    /// [`SessionEvent::PathMigrated`] event on `session`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::MigrationUnsupported`],
+    /// [`HodionError::SessionClosed`], or [`HodionError::Transport`].
+    pub fn migrate_session_to_socket(
+        &self,
+        session: &MultipathSession,
+        socket: UdpSocket,
+    ) -> Result<SocketAddr, HodionError> {
+        if !session.capabilities().single_path_migration {
+            return Err(HodionError::MigrationUnsupported);
+        }
+        if session.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        let from_local = self.local_addr()?;
+        let to_local = self.rebind_socket(socket)?;
+        session.record_path_migration(from_local, to_local, None);
+        Ok(to_local)
+    }
+
+    /// Pins a fresh UDP socket to `interface` at `local_addr`, rebinds this
+    /// node's endpoint to it, and records a [`SessionEvent::PathMigrated`]
+    /// event on `session`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::MigrationUnsupported`],
+    /// [`HodionError::SessionClosed`], [`HodionError::Net`], or
+    /// [`HodionError::Transport`].
+    pub fn migrate_session_to_interface(
+        &self,
+        session: &MultipathSession,
+        interface: &NetworkInterface,
+        local_addr: SocketAddr,
+    ) -> Result<SocketAddr, HodionError> {
+        if !session.capabilities().single_path_migration {
+            return Err(HodionError::MigrationUnsupported);
+        }
+        if session.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        let from_local = self.local_addr()?;
+        let to_local = self.rebind_interface(interface, local_addr)?;
+        session.record_path_migration(from_local, to_local, Some(&interface.name));
+        Ok(to_local)
     }
 
     /// Accepts the next authenticated incoming Multipath QUIC session.
@@ -209,7 +420,14 @@ impl MultipathNode {
             return Ok(None);
         };
         let session_id = SessionId::generate()?;
-        let session = MultipathSession::from_connection(session_id, conn, self.scheduler)?;
+        let local_addr = self.endpoint.local_addr()?;
+        let session = MultipathSession::from_connection_with_recovery(
+            session_id,
+            local_addr,
+            conn,
+            self.scheduler,
+            None,
+        )?;
         Ok(Some(session))
     }
 
@@ -230,12 +448,14 @@ pub struct MultipathSession {
 struct MultipathSessionInner {
     id: SessionId,
     remote_peer: PeerId,
-    conn: MultipathConnection,
+    conn: RwLock<MultipathConnection>,
+    local_addr: RwLock<SocketAddr>,
     started_at: Instant,
     scheduler: RwLock<SchedulerPolicy>,
     path_costs: RwLock<BTreeMap<PathId, PathCost>>,
     path_states: RwLock<BTreeMap<PathId, PathState>>,
-    health_config: PathHealthConfig,
+    path_statuses: RwLock<BTreeMap<PathId, MultipathPathStatus>>,
+    health_config: RwLock<PathHealthConfig>,
     next_redundant_seq: AtomicU64,
     dedup: Mutex<RedundantDeduplicator>,
     redundant_rx: AsyncMutex<Option<mpsc::Receiver<RedundantResult>>>,
@@ -243,15 +463,23 @@ struct MultipathSessionInner {
     state: watch::Sender<SessionState>,
     events: broadcast::Sender<SessionEvent>,
     close_reason: OnceCell<CloseReason>,
-    watcher_abort: OnceLock<AbortHandle>,
+    watcher_abort: Mutex<Option<AbortHandle>>,
+    path_manager_abort: Mutex<Option<AbortHandle>>,
 }
 
 impl Drop for MultipathSessionInner {
     fn drop(&mut self) {
-        if let Some(abort) = self.watcher_abort.get() {
+        if let Ok(mut guard) = self.watcher_abort.lock()
+            && let Some(abort) = guard.take()
+        {
             abort.abort();
         }
         if let Ok(mut guard) = self.redundant_abort.lock()
+            && let Some(abort) = guard.take()
+        {
+            abort.abort();
+        }
+        if let Ok(mut guard) = self.path_manager_abort.lock()
             && let Some(abort) = guard.take()
         {
             abort.abort();
@@ -260,20 +488,25 @@ impl Drop for MultipathSessionInner {
 }
 
 impl MultipathSession {
-    fn from_connection(
+    fn from_connection_with_recovery(
         id: SessionId,
+        local_addr: SocketAddr,
         conn: MultipathConnection,
         scheduler: SchedulerPolicy,
+        recovery: Option<MultipathRecoveryDriver>,
     ) -> Result<Self, HodionError> {
         let mut initial = SessionState::Idle;
         initial.transition(SessionState::Connecting)?;
         initial.transition(SessionState::Active)?;
 
         let remote_peer = conn.remote_peer();
+        let multipath_enabled = conn.is_multipath_enabled();
         let mut costs = BTreeMap::new();
         costs.insert(PathId::new(0), PathCost::Unmetered);
         let mut states = BTreeMap::new();
         states.insert(PathId::new(0), PathState::Active);
+        let mut statuses = BTreeMap::new();
+        statuses.insert(PathId::new(0), MultipathPathStatus::Available);
 
         let (state_tx, _) = watch::channel(initial);
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
@@ -281,12 +514,14 @@ impl MultipathSession {
         let inner = Arc::new(MultipathSessionInner {
             id,
             remote_peer,
-            conn: conn.clone(),
+            conn: RwLock::new(conn.clone()),
+            local_addr: RwLock::new(local_addr),
             started_at: Instant::now(),
             scheduler: RwLock::new(scheduler),
             path_costs: RwLock::new(costs),
             path_states: RwLock::new(states),
-            health_config: PathHealthConfig::default(),
+            path_statuses: RwLock::new(statuses),
+            health_config: RwLock::new(PathHealthConfig::default()),
             next_redundant_seq: AtomicU64::new(1),
             dedup: Mutex::new(RedundantDeduplicator::default()),
             redundant_rx: AsyncMutex::new(None),
@@ -294,22 +529,17 @@ impl MultipathSession {
             state: state_tx,
             events: events_tx,
             close_reason: OnceCell::new(),
-            watcher_abort: OnceLock::new(),
+            watcher_abort: Mutex::new(None),
+            path_manager_abort: Mutex::new(None),
         });
 
-        let weak = Arc::downgrade(&inner);
-        let task = tokio::spawn(async move {
-            let reason = conn.closed().await;
-            if let Some(inner) = weak.upgrade() {
-                inner.mark_closed(reason);
-            }
-        });
-        let _ = inner.watcher_abort.set(task.abort_handle());
+        spawn_multipath_watcher(&inner, conn, recovery);
 
         tracing::info!(
             session_id = %id,
             peer_id = %remote_peer.short_hex(),
-            multipath = inner.conn.is_multipath_enabled(),
+            %local_addr,
+            multipath = multipath_enabled,
             "multipath session active"
         );
 
@@ -328,6 +558,31 @@ impl MultipathSession {
         self.inner.remote_peer
     }
 
+    /// Returns the primary remote socket address of this session.
+    #[must_use]
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.inner
+            .current_conn()
+            .map_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)), |c| c.remote_addr())
+    }
+
+    /// Returns the local socket address currently bound for this session.
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.inner
+            .local_addr
+            .read()
+            .map_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)), |guard| *guard)
+    }
+
+    /// Returns the recorded remote socket address for `path_id`, if known.
+    #[must_use]
+    pub fn path_remote_addr(&self, path_id: PathId) -> Option<SocketAddr> {
+        self.inner
+            .current_conn()
+            .and_then(|c| c.path_remote_addr(path_id))
+    }
+
     /// Returns the current logical [`SessionState`].
     #[must_use]
     pub fn state(&self) -> SessionState {
@@ -337,13 +592,18 @@ impl MultipathSession {
     /// Returns the honest capability contract for Multipath QUIC.
     #[must_use]
     pub fn capabilities(&self) -> TransportCapabilities {
-        self.inner.conn.capabilities()
+        self.inner.current_conn().map_or_else(
+            || hodion_transport::TransportKind::MultipathQuic.capabilities(),
+            |c| c.capabilities(),
+        )
     }
 
     /// Returns `true` if `draft-ietf-quic-multipath` was negotiated.
     #[must_use]
     pub fn is_multipath_enabled(&self) -> bool {
-        self.inner.conn.is_multipath_enabled()
+        self.inner
+            .current_conn()
+            .is_some_and(|c| c.is_multipath_enabled())
     }
 
     /// Subscribes to lifecycle events emitted by this session.
@@ -357,6 +617,44 @@ impl MultipathSession {
         if let Ok(mut guard) = self.inner.scheduler.write() {
             *guard = policy;
         }
+    }
+
+    /// Sends an unreliable, unordered datagram to the remote peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::SessionClosed`] if closed, or
+    /// [`HodionError::Transport`] if sending fails.
+    pub fn send_datagram(&self, data: Bytes) -> Result<(), HodionError> {
+        if self.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        Ok(conn.send_datagram(data)?)
+    }
+
+    /// Receives the next unreliable datagram from the remote peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::SessionClosed`] or [`HodionError::Transport`].
+    pub async fn recv_datagram(&self) -> Result<Bytes, HodionError> {
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        Ok(conn.recv_datagram().await?)
+    }
+
+    /// Returns the largest datagram payload currently permitted, if available.
+    #[must_use]
+    pub fn max_datagram_size(&self) -> Option<usize> {
+        self.inner
+            .current_conn()
+            .and_then(|c| c.max_datagram_size())
     }
 
     /// Opens an additional concurrent path with an explicit [`PathCost`] and
@@ -375,17 +673,24 @@ impl MultipathSession {
         if self.state().is_terminal() {
             return Err(HodionError::SessionClosed);
         }
-        let path_id = self
+        let conn = self
             .inner
-            .conn
-            .open_path(remote_addr, local_ip, status)
-            .await?;
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        let path_id = conn.open_path(remote_addr, local_ip, status).await?;
         if let Ok(mut costs) = self.inner.path_costs.write() {
             costs.insert(path_id, cost);
         }
         if let Ok(mut states) = self.inner.path_states.write() {
             states.insert(path_id, PathState::Active);
         }
+        if let Ok(mut statuses) = self.inner.path_statuses.write() {
+            statuses.insert(path_id, status);
+        }
+        let _ = self.inner.events.send(SessionEvent::PathOpened {
+            path_id,
+            remote_addr,
+        });
         tracing::info!(
             session_id = %self.inner.id,
             %path_id,
@@ -408,50 +713,75 @@ impl MultipathSession {
     ///
     /// # Errors
     ///
-    /// Returns [`HodionError::Transport`] if updating the path fails.
+    /// Returns [`HodionError::SessionClosed`] or [`HodionError::Transport`].
     pub fn set_path_status(
         &self,
         path_id: PathId,
         status: MultipathPathStatus,
     ) -> Result<(), HodionError> {
-        Ok(self.inner.conn.set_path_status(path_id, status)?)
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        conn.set_path_status(path_id, status)?;
+        if let Ok(mut statuses) = self.inner.path_statuses.write() {
+            statuses.insert(path_id, status);
+        }
+        Ok(())
     }
 
     /// Closes an individual path without tearing down the session.
     ///
     /// # Errors
     ///
-    /// Returns [`HodionError::Transport`] if closing fails.
+    /// Returns [`HodionError::SessionClosed`] or [`HodionError::Transport`].
     pub fn close_path(&self, path_id: PathId) -> Result<(), HodionError> {
-        self.inner.conn.close_path(path_id)?;
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        conn.close_path(path_id)?;
         if let Ok(mut states) = self.inner.path_states.write() {
             states.insert(path_id, PathState::Closed);
         }
+        if let Ok(mut statuses) = self.inner.path_statuses.write() {
+            statuses.remove(&path_id);
+        }
+        let _ = self.inner.events.send(SessionEvent::PathClosed { path_id });
         Ok(())
     }
 
-    /// Emits a ping probe on `path_id` to refresh RTT estimates.
+    /// Emits a ping probe on `path_id` to refresh RTT measurements.
     ///
     /// # Errors
     ///
-    /// Returns [`HodionError::Transport`] if the path is closed or unknown.
+    /// Returns [`HodionError::SessionClosed`] or [`HodionError::Transport`].
     pub fn ping_path(&self, path_id: PathId) -> Result<(), HodionError> {
-        Ok(self.inner.conn.ping_path(path_id)?)
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        Ok(conn.ping_path(path_id)?)
     }
 
     /// Reads live per-path counters from `noq`.
     #[must_use]
     pub fn path_stats(&self, path_id: PathId) -> Option<MultipathPathStats> {
         self.inner
-            .conn
+            .current_conn()?
             .path_stats(path_id, self.inner.started_at.elapsed())
     }
 
-    /// Builds current [`PathSnapshot`]s for all known paths.
+    /// Builds current [`PathSnapshot`]s for all known paths, emitting
+    /// [`SessionEvent::PathStateChanged`] on transitions and updating
+    /// [`SessionState`] between `Active` and `Degraded`.
     #[must_use]
     pub fn path_snapshots(&self) -> Vec<PathSnapshot> {
+        let Some(conn) = self.inner.current_conn() else {
+            return Vec::new();
+        };
         let now = self.inner.started_at.elapsed();
-        let ids = self.inner.conn.path_ids();
+        let ids = conn.path_ids();
         let costs = self
             .inner
             .path_costs
@@ -462,11 +792,19 @@ impl MultipathSession {
             .path_states
             .read()
             .map_or_else(|_| BTreeMap::new(), |g| g.clone());
+        let health_config = self
+            .inner
+            .health_config
+            .read()
+            .map_or_else(|_| PathHealthConfig::default(), |g| g.clone());
 
         let mut snapshots = Vec::with_capacity(ids.len());
         let mut updates = Vec::new();
+        let mut any_active = false;
+        let mut any_degraded_or_suspect = false;
+
         for id in ids {
-            let Some(path_counters) = self.inner.conn.path_stats(id, now) else {
+            let Some(path_counters) = conn.path_stats(id, now) else {
                 continue;
             };
             let current = states.get(&id).copied().unwrap_or(PathState::Active);
@@ -476,27 +814,81 @@ impl MultipathSession {
                 &path_counters.observed,
                 &estimated,
                 now,
-                &self.inner.health_config,
+                &health_config,
             );
             if next != current {
-                updates.push((id, next));
+                updates.push((id, current, next));
+            }
+            match next {
+                PathState::Active => any_active = true,
+                PathState::Degraded | PathState::Suspect => any_degraded_or_suspect = true,
+                _ => {}
             }
             snapshots.push(PathSnapshot {
                 id,
-                state: current,
+                state: next,
                 cost: costs.get(&id).copied().unwrap_or(PathCost::Unknown),
                 observed: path_counters.observed,
                 estimated,
             });
         }
-        if !updates.is_empty()
-            && let Ok(mut guard) = self.inner.path_states.write()
-        {
-            for (id, next) in updates {
-                guard.insert(id, next);
+
+        if !updates.is_empty() {
+            if let Ok(mut guard) = self.inner.path_states.write() {
+                for &(id, _, next) in &updates {
+                    guard.insert(id, next);
+                }
+            }
+            for (path_id, from, to) in updates {
+                let _ =
+                    self.inner
+                        .events
+                        .send(SessionEvent::PathStateChanged { path_id, from, to });
             }
         }
+
+        let current_session_state = self.state();
+        if matches!(
+            current_session_state,
+            SessionState::Active | SessionState::Degraded
+        ) {
+            if any_active && current_session_state == SessionState::Degraded {
+                self.inner.transition_state(SessionState::Active);
+            } else if !any_active
+                && any_degraded_or_suspect
+                && current_session_state == SessionState::Active
+            {
+                self.inner.transition_state(SessionState::Degraded);
+            }
+        }
+
         snapshots
+    }
+
+    pub(crate) fn record_path_migration(
+        &self,
+        from_local: SocketAddr,
+        to_local: SocketAddr,
+        interface: Option<&str>,
+    ) {
+        let remote_addr = self.remote_addr();
+        if let Ok(mut guard) = self.inner.local_addr.write() {
+            *guard = to_local;
+        }
+        tracing::info!(
+            session_id = %self.inner.id,
+            peer_id = %self.inner.remote_peer.short_hex(),
+            %from_local,
+            %to_local,
+            %remote_addr,
+            ?interface,
+            "multipath session migrated to new local socket"
+        );
+        let _ = self.inner.events.send(SessionEvent::PathMigrated {
+            from_local,
+            to_local,
+            remote_addr,
+        });
     }
 
     /// Opens a bidirectional stream scheduled according to `intent` and the
@@ -527,7 +919,11 @@ impl MultipathSession {
             PathDirective::Defer => return Err(HodionError::NoPermittedPathForIntent(intent)),
         };
 
-        let (send, recv) = self.inner.conn.open_bi_with_affinity(affinity).await?;
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        let (send, recv) = conn.open_bi_with_affinity(affinity).await?;
         tracing::debug!(
             session_id = %self.inner.id,
             peer_id = %self.inner.remote_peer.short_hex(),
@@ -549,7 +945,11 @@ impl MultipathSession {
     ///
     /// Returns [`HodionError::Transport`] if accepting fails or closes.
     pub async fn accept_stream(&self) -> Result<MultipathBidiStream, HodionError> {
-        let (send, recv) = self.inner.conn.accept_bi().await?;
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        let (send, recv) = conn.accept_bi().await?;
         Ok(MultipathBidiStream::new(send, recv, None, None))
     }
 
@@ -595,12 +995,14 @@ impl MultipathSession {
         framed.extend_from_slice(&seq.to_be_bytes());
         framed.extend_from_slice(payload);
 
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
         let mut sent_on = Vec::new();
         let mut last_err = None;
         for path_id in targets {
-            match self
-                .inner
-                .conn
+            match conn
                 .open_bi_with_affinity(MultipathAffinity::Sticky(path_id))
                 .await
             {
@@ -654,7 +1056,10 @@ impl MultipathSession {
         if rx_guard.is_none() {
             let (tx, rx) = mpsc::channel(REDUNDANT_CHANNEL_CAPACITY);
             let weak = Arc::downgrade(&self.inner);
-            let conn = self.inner.conn.clone();
+            let conn = self
+                .inner
+                .current_conn()
+                .ok_or(HodionError::SessionClosed)?;
             let acceptor = tokio::spawn(async move {
                 run_redundant_acceptor(weak, conn, tx, cap).await;
             });
@@ -681,7 +1086,12 @@ impl MultipathSession {
         if let Some(reason) = self.inner.close_reason.get() {
             return reason.clone();
         }
-        let reason = self.inner.conn.closed().await;
+        let Some(conn) = self.inner.current_conn() else {
+            return CloseReason::LocalClose {
+                reason: String::from("session dropped"),
+            };
+        };
+        let reason = conn.closed().await;
         self.inner.mark_closed(reason.clone());
         reason
     }
@@ -691,12 +1101,50 @@ impl MultipathSession {
         self.inner.mark_closed(CloseReason::LocalClose {
             reason: reason.to_owned(),
         });
-        self.inner.conn.close(0, reason.as_bytes());
+        if let Some(conn) = self.inner.current_conn() {
+            conn.close(0, reason.as_bytes());
+        }
     }
 }
 
 impl MultipathSessionInner {
+    fn current_conn(&self) -> Option<MultipathConnection> {
+        self.conn.read().ok().map(|guard| guard.clone())
+    }
+
+    fn transition_state(&self, next: SessionState) -> bool {
+        let mut transitioned = None;
+        self.state.send_if_modified(|current| {
+            let from = *current;
+            if current.transition(next).is_ok() {
+                transitioned = Some((from, next));
+                true
+            } else {
+                false
+            }
+        });
+
+        if let Some((from, to)) = transitioned {
+            tracing::info!(
+                session_id = %self.id,
+                peer_id = %self.remote_peer.short_hex(),
+                %from,
+                %to,
+                "multipath session state changed"
+            );
+            let _ = self.events.send(SessionEvent::StateChanged { from, to });
+            true
+        } else {
+            false
+        }
+    }
+
     fn mark_closed(&self, reason: CloseReason) {
+        if let Ok(mut guard) = self.path_manager_abort.lock()
+            && let Some(abort) = guard.take()
+        {
+            abort.abort();
+        }
         let _ = self.close_reason.set(reason.clone());
         let mut transitioned = None;
         self.state.send_if_modified(|current| {
@@ -721,6 +1169,159 @@ impl MultipathSessionInner {
             let _ = self.events.send(SessionEvent::StateChanged { from, to });
             let _ = self.events.send(SessionEvent::Closed { reason });
         }
+    }
+
+    async fn run_recovery(self: &Arc<Self>, driver: MultipathRecoveryDriver) {
+        if self.state.borrow().is_terminal() {
+            return;
+        }
+        self.transition_state(SessionState::Recovering);
+        if let Ok(mut states) = self.path_states.write() {
+            for state in states.values_mut() {
+                if *state != PathState::Closed {
+                    *state = PathState::Failed;
+                }
+            }
+        }
+
+        let started = Instant::now();
+        let mut attempts_done = 0_u32;
+
+        for attempt in 1..=driver.policy.max_attempts {
+            if self.state.borrow().is_terminal() {
+                return;
+            }
+            if !driver.policy.can_retry(attempt, started.elapsed()) {
+                break;
+            }
+            if attempt > 1
+                && let Some(delay) = driver.policy.backoff_for_attempt(attempt)
+            {
+                tokio::time::sleep(delay).await;
+                if self.state.borrow().is_terminal() {
+                    return;
+                }
+            }
+
+            attempts_done = attempt;
+            let raw_candidates = driver.locator.resolve(&self.remote_peer).await;
+            let candidates = driver.filter.filter(&raw_candidates);
+
+            for candidate in candidates {
+                if self.state.borrow().is_terminal() {
+                    return;
+                }
+                tracing::info!(
+                    session_id = %self.id,
+                    peer_id = %self.remote_peer.short_hex(),
+                    attempt,
+                    candidate = %candidate.addr,
+                    "attempting authenticated multipath session recovery"
+                );
+                if let Ok(new_conn) = driver
+                    .endpoint
+                    .connect(self.remote_peer, candidate.addr)
+                    .await
+                {
+                    if self.state.borrow().is_terminal() {
+                        new_conn.close(0, b"session closed during recovery");
+                        return;
+                    }
+                    self.install_recovered_connection(new_conn, attempt, driver)
+                        .await;
+                    return;
+                }
+            }
+        }
+
+        self.mark_closed(CloseReason::TransportError(format!(
+            "recovery exhausted after {attempts_done} attempts"
+        )));
+    }
+
+    async fn install_recovered_connection(
+        self: &Arc<Self>,
+        new_conn: MultipathConnection,
+        attempt: u32,
+        driver: MultipathRecoveryDriver,
+    ) {
+        let new_local = driver
+            .endpoint
+            .local_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+        let new_remote = new_conn.remote_addr();
+        if let Ok(mut guard) = self.conn.write() {
+            *guard = new_conn.clone();
+        }
+        if let Ok(mut guard) = self.local_addr.write() {
+            *guard = new_local;
+        }
+        if let Ok(mut costs) = self.path_costs.write() {
+            costs.clear();
+            costs.insert(PathId::new(0), PathCost::Unmetered);
+        }
+        if let Ok(mut states) = self.path_states.write() {
+            states.clear();
+            states.insert(PathId::new(0), PathState::Active);
+        }
+        if let Ok(mut statuses) = self.path_statuses.write() {
+            statuses.clear();
+            statuses.insert(PathId::new(0), MultipathPathStatus::Available);
+        }
+        if let Ok(mut abort_guard) = self.redundant_abort.lock()
+            && let Some(abort) = abort_guard.take()
+        {
+            abort.abort();
+        }
+        {
+            let mut rx_guard = self.redundant_rx.lock().await;
+            *rx_guard = None;
+        }
+        self.transition_state(SessionState::Active);
+        let _ = self.events.send(SessionEvent::Recovered {
+            attempt,
+            remote_addr: new_remote,
+        });
+        tracing::info!(
+            session_id = %self.id,
+            peer_id = %self.remote_peer.short_hex(),
+            attempt,
+            %new_remote,
+            "multipath session recovered"
+        );
+        spawn_multipath_watcher(self, new_conn, Some(driver));
+    }
+}
+
+fn spawn_multipath_watcher(
+    inner: &Arc<MultipathSessionInner>,
+    conn: MultipathConnection,
+    recovery: Option<MultipathRecoveryDriver>,
+) {
+    let weak: Weak<MultipathSessionInner> = Arc::downgrade(inner);
+    let task = tokio::spawn(async move {
+        let reason = conn.closed().await;
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        if inner.state.borrow().is_terminal() {
+            return;
+        }
+        let recoverable = matches!(
+            reason,
+            CloseReason::IdleTimeout | CloseReason::TransportError(_)
+        );
+        if recoverable
+            && let Some(driver) = recovery
+            && driver.policy.enabled
+        {
+            inner.run_recovery(driver).await;
+        } else {
+            inner.mark_closed(reason);
+        }
+    });
+    if let Ok(mut guard) = inner.watcher_abort.lock() {
+        *guard = Some(task.abort_handle());
     }
 }
 
