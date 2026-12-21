@@ -25,7 +25,10 @@ pub mod sim;
 use hodion_core::TransportCapabilities;
 
 pub use error::TransportError;
-pub use multipath::{MultipathAffinity, MultipathConfig, MultipathPathStats, MultipathPathStatus};
+pub use multipath::{
+    MultipathAffinity, MultipathConfig, MultipathConnection, MultipathEndpoint, MultipathPathStats,
+    MultipathPathStatus, MultipathRecvStream, MultipathSendStream,
+};
 pub use quic::{QuicConfig, QuicConnection, QuicEndpoint, QuicRecvStream, QuicSendStream};
 
 /// Supported transport protocol families modeled by HODION.

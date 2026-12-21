@@ -1,0 +1,404 @@
+//! Authenticated `noq` Multipath QUIC connection, path, stream, and
+//! datagram wrappers.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use bytes::Bytes;
+use hodion_core::{CloseReason, ObservedPathMetrics, PathId, PeerId, TransportCapabilities};
+use noq::{Connection, ConnectionError, FourTuple, PathError, RecvStream, SendStream, VarInt};
+use rustls_pki_types::CertificateDer;
+
+use crate::TransportKind;
+use crate::error::TransportError;
+use crate::multipath::config::{MultipathAffinity, MultipathPathStats, MultipathPathStatus};
+use crate::quic::tls::decode_ed25519_spki;
+
+const MAX_CID_RETRIES: usize = 20;
+const CID_RETRY_DELAY: Duration = Duration::from_millis(25);
+
+/// An authenticated Multipath QUIC connection backed by `noq`.
+#[derive(Debug, Clone)]
+pub struct MultipathConnection {
+    inner: Connection,
+    remote_peer: PeerId,
+    known_paths: Arc<RwLock<Vec<PathId>>>,
+}
+
+impl MultipathConnection {
+    pub(crate) fn from_noq(inner: Connection) -> Result<Self, TransportError> {
+        let remote_peer = extract_remote_peer(&inner)?;
+        Ok(Self {
+            inner,
+            remote_peer,
+            known_paths: Arc::new(RwLock::new(vec![PathId::new(0)])),
+        })
+    }
+
+    /// Returns the cryptographically authenticated remote [`PeerId`].
+    #[must_use]
+    pub const fn remote_peer(&self) -> PeerId {
+        self.remote_peer
+    }
+
+    /// Returns the honest capability contract for Multipath QUIC.
+    #[must_use]
+    pub const fn capabilities(&self) -> TransportCapabilities {
+        TransportKind::MultipathQuic.capabilities()
+    }
+
+    /// Returns `true` if `draft-ietf-quic-multipath` was negotiated with the
+    /// remote peer.
+    #[must_use]
+    pub fn is_multipath_enabled(&self) -> bool {
+        self.inner.is_multipath_enabled()
+    }
+
+    /// Returns the list of path IDs currently known to this connection handle
+    /// (always initialized with path `0`).
+    #[must_use]
+    pub fn path_ids(&self) -> Vec<PathId> {
+        self.known_paths
+            .read()
+            .map_or_else(|_| vec![PathId::new(0)], |guard| guard.clone())
+    }
+
+    /// Opens an additional concurrent path toward `(remote_addr, local_ip)`.
+    ///
+    /// Retries briefly if `noq` reports `RemoteCidsExhausted` while the peer
+    /// is still issuing initial connection IDs right after handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Connect`] if the path cannot be opened.
+    pub async fn open_path(
+        &self,
+        remote_addr: SocketAddr,
+        local_ip: Option<IpAddr>,
+        status: MultipathPathStatus,
+    ) -> Result<PathId, TransportError> {
+        let tuple = FourTuple::new(remote_addr, local_ip);
+        let noq_status = status.to_noq();
+
+        for attempt in 0..MAX_CID_RETRIES {
+            match self.inner.open_path(tuple, noq_status).await {
+                Ok(path) => {
+                    let id = from_noq_path_id(path.id())?;
+                    if let Ok(mut guard) = self.known_paths.write()
+                        && !guard.contains(&id)
+                    {
+                        guard.push(id);
+                    }
+                    return Ok(id);
+                }
+                Err(PathError::RemoteCidsExhausted) if attempt + 1 < MAX_CID_RETRIES => {
+                    tokio::time::sleep(CID_RETRY_DELAY).await;
+                }
+                Err(err) => {
+                    return Err(TransportError::Connect(format!(
+                        "failed to open multipath path to {remote_addr}: {err}"
+                    )));
+                }
+            }
+        }
+
+        Err(TransportError::Connect(format!(
+            "timed out waiting for remote CIDs to open path to {remote_addr}"
+        )))
+    }
+
+    /// Updates the advertised [`MultipathPathStatus`] for `path_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if the path does not exist or is
+    /// closed.
+    pub fn set_path_status(
+        &self,
+        path_id: PathId,
+        status: MultipathPathStatus,
+    ) -> Result<(), TransportError> {
+        let noq_id = to_noq_path_id(path_id)?;
+        let path = self
+            .inner
+            .path(noq_id)
+            .ok_or_else(|| TransportError::Stream(format!("unknown path {path_id}")))?;
+        path.set_status(status.to_noq())
+            .map_err(|err| TransportError::Stream(format!("set_status failed: {err}")))?;
+        Ok(())
+    }
+
+    /// Closes an individual path without tearing down the multipath connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if closing fails.
+    pub fn close_path(&self, path_id: PathId) -> Result<(), TransportError> {
+        let noq_id = to_noq_path_id(path_id)?;
+        let path = self
+            .inner
+            .path(noq_id)
+            .ok_or_else(|| TransportError::Stream(format!("unknown path {path_id}")))?;
+        path.close()
+            .map_err(|err| TransportError::Stream(format!("close_path failed: {err}")))?;
+        if let Ok(mut guard) = self.known_paths.write() {
+            guard.retain(|&id| id != path_id);
+        }
+        Ok(())
+    }
+
+    /// Emits a ping probe on `path_id` to refresh RTT measurements.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if the path is unavailable or closed.
+    pub fn ping_path(&self, path_id: PathId) -> Result<(), TransportError> {
+        let noq_id = to_noq_path_id(path_id)?;
+        let path = self
+            .inner
+            .path(noq_id)
+            .ok_or_else(|| TransportError::Stream(format!("unknown path {path_id}")))?;
+        path.ping()
+            .map_err(|err| TransportError::Stream(format!("ping_path failed: {err}")))
+    }
+
+    /// Returns per-path transport counters observed directly from `noq`.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn path_stats(&self, path_id: PathId, now: Duration) -> Option<MultipathPathStats> {
+        let noq_id = to_noq_path_id(path_id).ok()?;
+        let stats = self.inner.path_stats(noq_id)?;
+        let sent = stats.sent_packets;
+        let lost = stats.lost_packets;
+        let loss_rate = if sent > 0 {
+            (lost as f64 / sent as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let last_activity_at = (stats.udp_rx.datagrams > 0).then_some(now);
+
+        Some(MultipathPathStats {
+            path_id,
+            observed: ObservedPathMetrics {
+                srtt: (stats.udp_rx.datagrams > 0).then_some(stats.rtt),
+                rtt_var: None,
+                loss_rate,
+                bytes_in_flight: 0,
+                cwnd: stats.cwnd,
+                packets_sent: sent,
+                packets_lost: lost,
+                last_activity_at,
+            },
+            stream_frames_tx: stats.frame_tx.stream,
+            stream_frames_rx: stats.frame_rx.stream,
+            udp_tx_datagrams: stats.udp_tx.datagrams,
+            udp_rx_datagrams: stats.udp_rx.datagrams,
+            bandwidth_estimate_bps: stats.bandwidth_estimate,
+            congestion_events: stats.congestion_events,
+        })
+    }
+
+    /// Opens a bidirectional stream with an explicit [`MultipathAffinity`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if opening or setting affinity fails.
+    pub async fn open_bi_with_affinity(
+        &self,
+        affinity: MultipathAffinity,
+    ) -> Result<(MultipathSendStream, MultipathRecvStream), TransportError> {
+        let (send, recv) = self
+            .inner
+            .open_bi()
+            .await
+            .map_err(|err| TransportError::Stream(err.to_string()))?;
+        let send = MultipathSendStream(send);
+        send.set_affinity(affinity)?;
+        Ok((send, MultipathRecvStream(recv)))
+    }
+
+    /// Accepts the next bidirectional stream initiated by the remote peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if accepting fails or the connection
+    /// closes.
+    pub async fn accept_bi(
+        &self,
+    ) -> Result<(MultipathSendStream, MultipathRecvStream), TransportError> {
+        let (send, recv) = self
+            .inner
+            .accept_bi()
+            .await
+            .map_err(|err| TransportError::Stream(err.to_string()))?;
+        Ok((MultipathSendStream(send), MultipathRecvStream(recv)))
+    }
+
+    /// Sends an unreliable, unordered datagram over the multipath connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Datagram`] if sending fails.
+    pub fn send_datagram(&self, data: Bytes) -> Result<(), TransportError> {
+        self.inner
+            .send_datagram(data)
+            .map_err(|err| TransportError::Datagram(err.to_string()))
+    }
+
+    /// Receives the next unreliable datagram from the remote peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Datagram`] if the connection closes.
+    pub async fn recv_datagram(&self) -> Result<Bytes, TransportError> {
+        self.inner
+            .read_datagram()
+            .await
+            .map_err(|err| TransportError::Datagram(err.to_string()))
+    }
+
+    /// Waits until the connection closes and maps the cause to [`CloseReason`].
+    pub async fn closed(&self) -> CloseReason {
+        map_connection_error(&self.inner.closed().await)
+    }
+
+    /// Gracefully closes the multipath connection.
+    pub fn close(&self, code: u32, reason: &[u8]) {
+        self.inner.close(VarInt::from_u32(code), reason);
+    }
+}
+
+/// Sending half of a bidirectional Multipath QUIC stream.
+#[derive(Debug)]
+pub struct MultipathSendStream(SendStream);
+
+impl MultipathSendStream {
+    /// Updates the path affinity for this stream's `STREAM` frames.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if the stream is closed or the
+    /// affinity path ID is invalid.
+    pub fn set_affinity(&self, affinity: MultipathAffinity) -> Result<(), TransportError> {
+        let noq_aff = affinity.to_noq()?;
+        self.0
+            .set_affinity(noq_aff)
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+
+    /// Writes all bytes in `data` into the stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if writing fails.
+    pub async fn write_all(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        self.0
+            .write_all(data)
+            .await
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+
+    /// Gracefully finishes the sending half.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if the stream is already closed.
+    pub fn finish(&mut self) -> Result<(), TransportError> {
+        self.0
+            .finish()
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+
+    /// Resets the sending half with an application error code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if the stream is already closed.
+    pub fn reset(&mut self, code: u32) -> Result<(), TransportError> {
+        self.0
+            .reset(VarInt::from_u32(code))
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+}
+
+/// Receiving half of a bidirectional Multipath QUIC stream.
+#[derive(Debug)]
+pub struct MultipathRecvStream(RecvStream);
+
+impl MultipathRecvStream {
+    /// Reads up to `buf.len()` bytes, returning `Ok(None)` at clean EOF.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if reading fails.
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, TransportError> {
+        self.0
+            .read(buf)
+            .await
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+
+    /// Reads all remaining bytes up to `max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if reading fails or exceeds
+    /// `max_bytes`.
+    pub async fn read_to_end(&mut self, max_bytes: usize) -> Result<Vec<u8>, TransportError> {
+        self.0
+            .read_to_end(max_bytes)
+            .await
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+
+    /// Requests that the remote peer stop sending on this stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Stream`] if the stream is already closed.
+    pub fn stop(&mut self, code: u32) -> Result<(), TransportError> {
+        self.0
+            .stop(VarInt::from_u32(code))
+            .map_err(|err| TransportError::Stream(err.to_string()))
+    }
+}
+
+fn to_noq_path_id(path_id: PathId) -> Result<noq::PathId, TransportError> {
+    let raw = u32::try_from(path_id.as_u64())
+        .map_err(|_| TransportError::Stream(format!("invalid path id: {path_id}")))?;
+    Ok(noq::PathId::from(raw))
+}
+
+fn from_noq_path_id(path_id: noq::PathId) -> Result<PathId, TransportError> {
+    let raw = path_id
+        .to_string()
+        .parse::<u64>()
+        .map_err(|_| TransportError::Stream(format!("unparseable noq path id: {path_id}")))?;
+    Ok(PathId::new(raw))
+}
+
+fn extract_remote_peer(conn: &Connection) -> Result<PeerId, TransportError> {
+    let identity = conn
+        .peer_identity()
+        .ok_or(TransportError::MissingPeerIdentity)?;
+    let certs = identity
+        .downcast::<Vec<CertificateDer<'static>>>()
+        .map_err(|_| TransportError::MissingPeerIdentity)?;
+    let leaf = certs.first().ok_or(TransportError::MissingPeerIdentity)?;
+    decode_ed25519_spki(leaf.as_ref())
+}
+
+fn map_connection_error(err: &ConnectionError) -> CloseReason {
+    match err {
+        ConnectionError::ApplicationClosed(close) => CloseReason::RemoteClose {
+            code: u32::try_from(close.error_code.into_inner()).unwrap_or(u32::MAX),
+            reason: String::from_utf8_lossy(&close.reason).into_owned(),
+        },
+        ConnectionError::LocallyClosed => CloseReason::LocalClose {
+            reason: String::from("locally closed"),
+        },
+        ConnectionError::TimedOut => CloseReason::IdleTimeout,
+        other => CloseReason::TransportError(other.to_string()),
+    }
+}

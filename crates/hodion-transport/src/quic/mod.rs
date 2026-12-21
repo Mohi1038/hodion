@@ -3,7 +3,7 @@
 mod config;
 mod connection;
 mod endpoint;
-mod tls;
+pub(crate) mod tls;
 
 pub use config::QuicConfig;
 pub use connection::{QuicConnection, QuicRecvStream, QuicSendStream};

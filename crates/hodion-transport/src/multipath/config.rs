@@ -21,7 +21,6 @@ pub enum MultipathPathStatus {
 }
 
 impl MultipathPathStatus {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn to_noq(self) -> PathStatus {
         match self {
             Self::Available => PathStatus::Available,
@@ -43,7 +42,6 @@ pub enum MultipathAffinity {
 }
 
 impl MultipathAffinity {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn to_noq(self) -> Result<StreamAffinity, TransportError> {
         match self {
             Self::Any => Ok(StreamAffinity::Any),
@@ -114,7 +112,6 @@ impl Default for MultipathConfig {
 
 impl MultipathConfig {
     /// Converts this configuration into a `noq::TransportConfig`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn to_noq_transport(&self) -> Result<Arc<TransportConfig>, TransportError> {
         let mut transport = TransportConfig::default();
         let idle = IdleTimeout::try_from(self.max_idle_timeout)
