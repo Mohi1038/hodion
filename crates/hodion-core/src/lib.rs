@@ -86,6 +86,7 @@ mod identity;
 mod intent;
 mod locator;
 mod metrics;
+mod nat;
 mod path;
 mod path_manager;
 mod probe;
@@ -106,6 +107,11 @@ pub use intent::StreamIntent;
 pub use locator::{CandidateEndpoint, EndpointFilterPolicy, EndpointSource, StaticPeerLocator};
 pub use metrics::{
     EstimatedPathMetrics, ObservedPathMetrics, PathHealthConfig, evaluate_path_health,
+};
+pub use nat::{
+    NatMappingBehavior, PUNCH_PROBE_LEN, PunchProbe, PunchProbeError, STUN_HEADER_LEN,
+    STUN_MAGIC_COOKIE, StunError, StunTransactionId, classify_nat_mapping, decode_binding_request,
+    decode_binding_response, encode_binding_request, encode_binding_response,
 };
 pub use path::{
     DEFAULT_MAX_PATHS_PER_SESSION, PathEndpoint, PathId, PathRecord, PathRegistry,
