@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hodion_core::{
-    Keypair, MAX_RELAY_PAYLOAD, PeerId, RELAY_FORWARD_HEADER_LEN, RelayFrame, decode_relay_frame,
-    encode_relay_ack, encode_relay_forward, encode_relay_register,
+    Keypair, MAX_RELAY_PAYLOAD, PeerId, RELAY_FORWARD_HEADER_LEN, RelayFrame, ReplayCache,
+    ReplayVerdict, decode_relay_frame, encode_relay_ack, encode_relay_forward,
+    encode_relay_register,
 };
 use tokio::net::UdpSocket;
 use tokio::task::AbortHandle;
@@ -36,6 +37,10 @@ pub struct RelayServerConfig {
     pub max_future_skew_secs: u64,
     /// Maximum forwarded packets permitted per source peer per 1-second window.
     pub max_packets_per_sec_per_peer: u32,
+    /// Maximum `(peer, nonce)` pairs retained to reject replayed `Register`
+    /// frames. When full of live entries, new registrations are refused
+    /// (fail closed) rather than evicting a replay-protection entry.
+    pub replay_cache_entries: usize,
 }
 
 impl Default for RelayServerConfig {
@@ -46,6 +51,7 @@ impl Default for RelayServerConfig {
             max_age_secs: 120,
             max_future_skew_secs: 30,
             max_packets_per_sec_per_peer: 2_000,
+            replay_cache_entries: 65_536,
         }
     }
 }
@@ -59,6 +65,8 @@ pub struct RelayServerStats {
     pub forwarded_packets: u64,
     /// Total datagrams rejected (malformed, unauthenticated, spoofed, rate-limited, or unknown dst).
     pub dropped_packets: u64,
+    /// Subset of drops caused by a replayed or replay-cache-refused `Register`.
+    pub replay_rejected: u64,
 }
 
 struct PeerSlot {
@@ -78,6 +86,7 @@ pub struct RelayServer {
     registered_peers: Arc<AtomicU64>,
     forwarded_packets: Arc<AtomicU64>,
     dropped_packets: Arc<AtomicU64>,
+    replay_rejected: Arc<AtomicU64>,
     task_abort: Arc<Mutex<Option<AbortHandle>>>,
 }
 
@@ -101,13 +110,23 @@ impl RelayServer {
         let registered_peers = Arc::new(AtomicU64::new(0));
         let forwarded_packets = Arc::new(AtomicU64::new(0));
         let dropped_packets = Arc::new(AtomicU64::new(0));
+        let replay_rejected = Arc::new(AtomicU64::new(0));
 
         let reg_count = Arc::clone(&registered_peers);
         let fwd_count = Arc::clone(&forwarded_packets);
         let drop_count = Arc::clone(&dropped_packets);
+        let replay_count = Arc::clone(&replay_rejected);
 
         let task = tokio::spawn(async move {
-            run_relay_server(socket, config, reg_count, fwd_count, drop_count).await;
+            run_relay_server(
+                socket,
+                config,
+                reg_count,
+                fwd_count,
+                drop_count,
+                replay_count,
+            )
+            .await;
         });
 
         tracing::info!(%local_addr, max_peers = config.max_peers, "HODION UDP relay server started");
@@ -116,6 +135,7 @@ impl RelayServer {
             registered_peers,
             forwarded_packets,
             dropped_packets,
+            replay_rejected,
             task_abort: Arc::new(Mutex::new(Some(task.abort_handle()))),
         })
     }
@@ -135,6 +155,7 @@ impl RelayServer {
             registered_peers: registered,
             forwarded_packets: self.forwarded_packets.load(Ordering::Relaxed),
             dropped_packets: self.dropped_packets.load(Ordering::Relaxed),
+            replay_rejected: self.replay_rejected.load(Ordering::Relaxed),
         }
     }
 
@@ -162,8 +183,17 @@ async fn run_relay_server(
     reg_count: Arc<AtomicU64>,
     fwd_count: Arc<AtomicU64>,
     drop_count: Arc<AtomicU64>,
+    replay_count: Arc<AtomicU64>,
 ) {
     let mut peers: BTreeMap<PeerId, PeerSlot> = BTreeMap::new();
+    // Retain each accepted nonce for as long as its frame could still pass the
+    // timestamp freshness check (`max_age + max_future_skew`).
+    let mut replay = ReplayCache::new(
+        config
+            .max_age_secs
+            .saturating_add(config.max_future_skew_secs),
+        config.replay_cache_entries,
+    );
     let mut buf = vec![0_u8; RELAY_RECV_BUF_LEN];
 
     while let Ok((len, src_addr)) = socket.recv_from(&mut buf).await {
@@ -183,6 +213,17 @@ async fn run_relay_server(
 
         match frame {
             RelayFrame::Register { peer_id, nonce, .. } => {
+                if replay.check_and_insert(peer_id, nonce, unix_now_secs()) != ReplayVerdict::Fresh
+                {
+                    tracing::debug!(
+                        peer_id = %peer_id.short_hex(),
+                        %src_addr,
+                        "rejected replayed or replay-cache-refused relay registration"
+                    );
+                    replay_count.fetch_add(1, Ordering::Relaxed);
+                    drop_count.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 if !peers.contains_key(&peer_id) && peers.len() >= config.max_peers.max(1) {
                     drop_count.fetch_add(1, Ordering::Relaxed);
                     continue;
