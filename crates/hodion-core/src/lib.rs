@@ -91,6 +91,7 @@ mod path;
 mod path_manager;
 mod probe;
 mod recovery;
+mod relay;
 mod scheduler;
 mod session;
 
@@ -122,6 +123,11 @@ pub use path_manager::{
 };
 pub use probe::{ProbeBudget, ProbePolicy, next_probe_delay};
 pub use recovery::RecoveryPolicy;
+pub use relay::{
+    MAX_RELAY_PAYLOAD, RELAY_ACK_LEN, RELAY_FORWARD_HEADER_LEN, RELAY_MAGIC, RELAY_REGISTER_LEN,
+    RelayFrame, RelayFrameError, decode_relay_frame, encode_relay_ack, encode_relay_forward,
+    encode_relay_register,
+};
 pub use scheduler::{
     IntentSchedulerConfig, MultipathScheduler, PathCost, PathDirective, PathSnapshot,
     SchedulerPolicy,
