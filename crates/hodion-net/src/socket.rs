@@ -154,7 +154,6 @@ mod tests {
                 bind_udp_to_interface(lo, addr),
                 Err(NetError::UnsupportedPlatform(_))
             ));
-            return;
         }
         #[cfg(not(target_os = "windows"))]
         {
