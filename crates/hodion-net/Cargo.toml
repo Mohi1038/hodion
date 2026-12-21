@@ -1,0 +1,10 @@
+[package]
+name = "hodion-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Platform network interface descriptors and future OS multi-homing layer for HODION."
+
+[lints]
+workspace = true
