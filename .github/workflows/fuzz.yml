@@ -1,0 +1,41 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds_per_target:
+        description: "Seconds to fuzz each target"
+        required: false
+        default: "60"
+        type: string
+
+jobs:
+  fuzz:
+    name: cargo-fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - peer_id_hex
+          - lan_beacon
+          - stun_codec
+          - punch_probe
+          - relay_frame
+          - redundant_frame
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+
+      - name: Run libFuzzer target
+        run: |
+          SECONDS="${{ github.event.inputs.seconds_per_target || '60' }}"
+          cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time="$SECONDS"
