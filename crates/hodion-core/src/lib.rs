@@ -28,6 +28,7 @@ mod metrics;
 mod path;
 mod probe;
 mod recovery;
+mod scheduler;
 mod session;
 
 pub use capability::TransportCapabilities;
@@ -45,4 +46,8 @@ pub use path::{
 };
 pub use probe::{ProbeBudget, ProbePolicy, next_probe_delay};
 pub use recovery::RecoveryPolicy;
+pub use scheduler::{
+    IntentSchedulerConfig, MultipathScheduler, PathCost, PathDirective, PathSnapshot,
+    SchedulerPolicy,
+};
 pub use session::{CloseReason, SessionEvent, SessionId, SessionState};
