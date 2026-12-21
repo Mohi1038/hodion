@@ -141,6 +141,11 @@ fn classify_hardware_port(port_name: &str) -> MacosPortInfo {
             kind: InterfaceKind::Usb,
             likely_metered: false,
         }
+    } else if lower.contains("bluetooth") || lower.contains("tether") {
+        MacosPortInfo {
+            kind: InterfaceKind::Other,
+            likely_metered: true,
+        }
     } else if lower.contains("ethernet")
         || lower.contains("thunderbolt")
         || lower.contains("lan")
@@ -183,6 +188,9 @@ Ethernet Address: 36:ec:9f:80:78:c0
 
 Hardware Port: Cellular Modem
 Device: pdp_ip0
+
+Hardware Port: Bluetooth PAN
+Device: en6
 ";
         let ports = parse_macos_hardware_ports(fixture);
         assert_eq!(
@@ -217,6 +225,13 @@ Device: pdp_ip0
             ports.get("pdp_ip0"),
             Some(&MacosPortInfo {
                 kind: InterfaceKind::Cellular,
+                likely_metered: true,
+            })
+        );
+        assert_eq!(
+            ports.get("en6"),
+            Some(&MacosPortInfo {
+                kind: InterfaceKind::Other,
                 likely_metered: true,
             })
         );
