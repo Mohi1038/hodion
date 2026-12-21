@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 hodion-core.workspace = true
+noq.workspace = true
 quinn.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
