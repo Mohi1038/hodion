@@ -26,6 +26,7 @@ mod locator;
 mod metrics;
 mod path;
 mod probe;
+mod recovery;
 mod session;
 
 pub use capability::TransportCapabilities;
@@ -41,4 +42,5 @@ pub use path::{
     PathRegistryError, PathState,
 };
 pub use probe::{ProbeBudget, ProbePolicy, next_probe_delay};
+pub use recovery::RecoveryPolicy;
 pub use session::{CloseReason, SessionEvent, SessionId, SessionState};
