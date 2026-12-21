@@ -91,10 +91,49 @@ Exact output from `cargo run --release -p hodion --example bench_suite`:
 
 ---
 
-## 4. Honest Engineering Takeaways & Known Limitations
+## 4. Real macOS Physical Wi-Fi Roaming Validation (Single-NIC Handoff)
+
+> **Environment label:** Real physical hardware measurement on Apple M4 /
+> macOS 27.3 via `cargo run -p hodion --example physical_dual_nic --offline -- --roam-stun 90`
+> using `en0` (Wi-Fi), `IP_BOUND_IF` (`bind_udp_to_interface`), `InterfaceWatcher`
+> (250 ms poll), and real WAN STUN (`stun.l.google.com:19302` ->
+> `74.125.250.129:19302`). This validates **single-NIC physical roaming**, not
+> simultaneous dual-NIC aggregation.
+
+### 4.1 Measured Uplinks & Live Handoff (`Samsung A14 Hotspot` -> `Home Wi-Fi`)
+
+| Phase | Local IP (`en0`) | OS Kind / Cost / State | Public Reflexive IP (STUN) | STUN RTT |
+| :--- | :--- | :--- | :--- | ---: |
+| Static Home Wi-Fi probe | `192.168.31.97` | `Wifi` / `Metered` / `Up` | `157.48.109.122:55434` | 41.69 ms |
+| Static Home Wi-Fi probe (2nd) | `192.168.31.97` | `Wifi` / `Metered` / `Up` | `157.48.109.122:60960` | 28.19 ms |
+| Roam baseline (Samsung A14 Hotspot) | `10.252.92.195` | `Wifi` / `Unmetered` / `Up` | `157.48.238.45:54795` | 772.76 ms |
+| Roam post-handoff (Home Wi-Fi) | `192.168.31.97` | `Wifi` / `Metered` / `Up` | `157.48.109.122:52915` | 100.47 ms |
+
+*(An earlier standalone hotspot STUN probe measured `157.48.238.45:64237` at `448.80 ms` RTT.)*
+
+Observed `InterfaceWatcher` transition sequence during the live handoff:
+
+1. `t = 63.58s`: `StateChanged { name: "en0", from: Up, to: Down }`
+2. `t = 63.79s`: `Removed { name: "en0" }`
+3. `t = 64.13s`: `Added(en0, index: 11, IPv4 192.168.31.97 + IPv6, Wifi, Metered, Up)`
+4. `Node::bind_interface` pinned cleanly to `en0` (`192.168.31.97`)
+5. STUN probe over pinned `IP_BOUND_IF` socket succeeded on the first attempt (`157.48.109.122:52915`, RTT `100.47 ms`)
+
+- **IP convergence time:** `0.55 s` (`t = 63.58s` -> `t = 64.13s`)
+- **Total roam-to-STUN-ready time:** `0.80 s`
+- **Public uplink change confirmed:** `157.48.238.45` -> `157.48.109.122`
+
+### 4.2 Real-World macOS Findings
+
+- **OS cost flags reflect Low Data Mode, not hotspot type:** macOS `ifconfig` reported `constrained` (`Metered`) on the Home Wi-Fi and no `expensive`/`constrained` flag (`Unmetered`) on the Samsung Android Wi-Fi hotspot. Applications that must avoid cellular hotspot quotas cannot rely solely on OS `ifconfig` flags when connecting over a third-party Wi-Fi hotspot.
+- **Simultaneous dual-NIC limitation on this host:** Samsung Android USB tethering (`0x04e8:0x6864`, RNDIS) appeared on the macOS USB bus, but Apple Silicon macOS has no built-in RNDIS driver, and macOS 27.3 no longer lists **Bluetooth PAN** under *Network → Add Service…*. Simultaneous dual-NIC physical validation therefore requires a macOS-supported second adapter (e.g., iPhone USB CDC-NCM, USB-C Ethernet, or a second Wi-Fi adapter) — or a Linux host/`netns` lab.
+
+---
+
+## 5. Honest Engineering Takeaways & Known Limitations
 
 1. **Control-plane overhead is negligible:** Path health evaluation (`5.3 ns`), registry updates (`15.4 ns`), deduplication (`48.7 ns`), and 2–16 path scheduling (`25.8–374.4 ns`) are orders of magnitude below network RTTs.
 2. **Single-path raw loopback throughput favors `quinn`:** Over a single clean loopback path, `noq` multipath framing delivered **178.7 MiB/s vs. 189.6 MiB/s** (~5.7% lower). Multipath should **not** be enabled unconditionally for single-interface loopback/LAN workloads that don't need it.
 3. **Asymmetric throughput is dominated by initial congestion window and RTT:** Pinning `256 KiB` onto the `10ms` path avoided the `80ms` path, preventing cross-path reorder stalls. True multi-NIC bandwidth aggregation benchmarks require Linux `netns` + `tc netem` (`scripts/netns_lab.sh`) or two physical links.
 4. **Live migration is sub-millisecond on loopback; outage recovery tracks idle timeout:** RFC 9000 socket rebind completed in `0.27 ms` median. Total blackhole recovery completed in `304.43 ms` median — only `~4.4 ms` above the configured `300 ms` idle timeout.
-5. **Not yet measured:** Real physical Wi-Fi ↔ Ethernet / 5G transitions, CPU/RSS memory profiling under sustained multi-session load, and comparisons against external stacks (e.g., MPTCP, Iroh).
+5. **Not yet measured:** Simultaneous physical dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G), Linux `netns` + `tc netem` execution (`scripts/netns_lab.sh`), CPU/RSS memory profiling under sustained multi-session load, and comparisons against external stacks (e.g., MPTCP, Iroh).
