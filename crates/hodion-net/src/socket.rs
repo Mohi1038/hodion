@@ -4,10 +4,12 @@
 //! packets over the single default gateway even when multiple NICs are up.
 //! [`bind_udp_to_interface`] pins outbound/inbound traffic to a specific OS
 //! interface:
-//! - Apple platforms & Windows: `IP_BOUND_IF` / `IPV6_BOUND_IF` / `IP_UNICAST_IF`
-//!   via `interface.index`.
+//! - Apple platforms: `IP_BOUND_IF` / `IPV6_BOUND_IF` via `interface.index`.
 //! - Linux & Android: `SO_BINDTODEVICE` via `interface.name` (noting
 //!   `CAP_NET_RAW` / kernel version requirements and `rp_filter` interactions).
+//! - Other platforms (including Windows, because `socket2 0.6` does not expose
+//!   safe `IP_UNICAST_IF` wrappers and this crate enforces
+//!   `#![forbid(unsafe_code)]`): returns [`NetError::UnsupportedPlatform`].
 
 use std::net::{SocketAddr, UdpSocket};
 
@@ -66,8 +68,7 @@ pub fn bind_udp_to_interface(
     target_os = "ios",
     target_os = "tvos",
     target_os = "watchos",
-    target_os = "visionos",
-    target_os = "windows"
+    target_os = "visionos"
 ))]
 fn pin_socket_to_interface(
     socket: &Socket,
@@ -113,7 +114,6 @@ fn pin_socket_to_interface(
     target_os = "tvos",
     target_os = "watchos",
     target_os = "visionos",
-    target_os = "windows",
     target_os = "linux",
     target_os = "android"
 )))]
