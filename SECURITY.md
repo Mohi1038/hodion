@@ -1,0 +1,42 @@
+# Security Policy
+
+## Supported Versions
+
+HODION is pre-`1.0`. Security fixes are targeted only at the latest released minor series:
+
+| Version | Supported |
+| :--- | :--- |
+| `0.1.x` | Yes (best-effort; developer preview) |
+| `< 0.1.0` | No |
+
+> **Audit Status:** HODION `v0.1.0` has **not** undergone an independent third-party cryptographic or security audit. Do not deploy it in safety-critical or high-value production environments until an external audit and real-world multi-NIC validation are complete.
+
+---
+
+## Reporting a Vulnerability
+
+Please **do not** open a public GitHub issue for suspected security vulnerabilities.
+
+Instead, report vulnerabilities privately to the project maintainer at `b23cs1038@iitj.ac.in` (or via GitHub Private Security Advisories once enabled on the repository host), including:
+
+1. A concise description of the vulnerability and affected crate/file.
+2. Reproduction steps or a minimal proof-of-concept test.
+3. Expected vs. observed security impact (reference the relevant class in [THREAT_MODEL.md](THREAT_MODEL.md) if applicable).
+4. Any suggested remediation.
+
+You should expect an acknowledgement within 7 days and a coordinated fix/disclosure plan based on severity.
+
+---
+
+## Cryptographic & Security Design Summary
+
+HODION does not implement cryptographic primitives from scratch. Security builds on:
+
+- **`ed25519-dalek 2`** — Ed25519 peer identities (`PeerId`) with strict signature verification (`verify_strict`) and `zeroize` on drop.
+- **`rustls 0.23` (`ring`)** — TLS 1.3 mutual authentication via RFC 7250 Raw Public Keys (RFC 8410 Ed25519 SPKI DER), **0-RTT disabled**.
+- **`quinn 0.11` & `noq 1.7`** — Standardized QUIC AEAD packet protection, replay protection, `PATH_CHALLENGE` / `PATH_RESPONSE` validation, and anti-amplification limits.
+- **`getrandom 0.3`** — OS CSPRNG for key generation and opaque `SessionId`s.
+- **Memory safety:** `#![forbid(unsafe_code)]` across all 4 crates and `unwrap_used = "deny"` workspace-wide.
+- **Keypair files:** `save_keypair_file` creates owner-only (`0o600` on Unix) hex seed files and zeroizes temporary buffers.
+
+For full threat classes, trust boundaries, assumptions, and out-of-scope threats (such as endpoint compromise, traffic analysis, and global PKI/revocation), see [THREAT_MODEL.md](THREAT_MODEL.md).
