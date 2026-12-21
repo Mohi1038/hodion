@@ -182,8 +182,9 @@ Design goals:
 
 ---
 
-## 6. Observability
+## 6. Observability & Benchmarking
 
 - Structured events via `tracing` (introduced in Phase 1) keyed by `session_id`, compact `peer_id` (`PeerId::short_hex()`), and `path_id`.
 - Every `SessionState` and `PathState` transition emits an explicit structured event.
-- Future alignment with `qlog` / `draft-huitema-quic-qlog-multipath` where supported by the chosen Multipath QUIC backend.
+- Future alignment with `qlog` / `draft-huitema-quic-qlog-multipath` where supported by `noq`.
+- Real measured control-plane microbenchmarks and simulated `quinn` vs. `noq` workload numbers are tracked in [docs/BENCHMARKS.md](docs/BENCHMARKS.md), alongside the Linux `netns` + `tc netem` test lab script ([scripts/netns_lab.sh](scripts/netns_lab.sh)).

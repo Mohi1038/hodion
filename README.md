@@ -4,8 +4,8 @@
 
 Modern devices routinely carry multiple IP-capable interfaces (Ethernet, Wi-Fi, 4G/5G cellular, USB tethering), yet most applications remain tied to a single OS default route and a transient IP/port 4-tuple. When links degrade or switch, applications absorb the failure. HODION aims to provide the missing **multi-interface control plane and intent-driven multipath session layer** above standardized encrypted transports (QUIC and Multipath QUIC).
 
-> **Project status:** Phase 4 — Concurrent Multipath & Intent-Driven Scheduling.
-> Concurrent Multipath QUIC (`noq 1.7.0`, `draft-ietf-quic-multipath`) reusing HODION's RFC 7250 Ed25519 RPK TLS 1.3 verifier is implemented and tested alongside the single-path `quinn` backend (live RFC 9000 socket rebind migration + automatic authenticated outage recovery). Per-stream `StreamIntent` scheduling (`Interactive`, `Bulk` with asymmetric HoL gating, `Redundant` with concurrent bounded deduplication, and `Background` with metered-cost policy) is verified directly on wire `stream_frames_tx` counters over simulated loopback proxies. Benchmarks (`netns`/`tc netem`, Criterion) and API stabilization remain planned for Phases 5–6. See [ROADMAP.md](ROADMAP.md).
+> **Project status:** Phase 5 — Performance, Reliability Benchmarks & Hardening.
+> Core control-plane microbenchmarks, reproducible `quinn` vs. `noq` workload benchmarks ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)), deterministic fuzz-style/stress hardening tests (including a fixed `Duration` overflow in `schedule_bulk`), and a Linux `netns`/`tc netem` lab script ([scripts/netns_lab.sh](scripts/netns_lab.sh)) are implemented and verified. API stabilization and v0.x release prep remain for Phase 6. See [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -65,7 +65,10 @@ HODION tracks every component with explicit maturity stages:
 | Multipath QUIC backend (`noq 1.7.0`, `MultipathEndpoint` / `MultipathConnection`) | `hodion-transport` | Tested | Reuses RFC 7250 RPK auth; verified `StreamAffinity` & `PathStats` ([ADR-0005](docs/adr/0005-multipath-quic-backend.md)) |
 | Intent-aware multipath scheduler & `RedundantDeduplicator` | `hodion-core` | Tested | `PrimaryBackup`, `MinRtt`, `Redundant`, `IntentAware` (HoL gate + metered guard) |
 | `MultipathNode`, `MultipathSession`, concurrent `recv_redundant` | `hodion` | Tested | Avoids RFC 9000 §2.1 HoL stall; tested on simulated loopback proxies |
-| Benchmark suite (`netns` / `tc netem`) | `benches/` | Planned | Phase 5 |
+| Control-plane microbenchmarks (`core_control_plane`) | `hodion-core/benches/` | Benchmarked | Zero-dep release harness; results in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
+| Workload benchmark runner (`bench_suite`) | `hodion/examples/` | Benchmarked | `quinn` vs. `noq` on **simulated** loopback proxies |
+| Adversarial fuzz-style & stress hardening (`phase5_hardening`) | `hodion/tests/` | Tested | 10k-step FSM/hex fuzz, 5k scheduler fuzz, 100k dedup, handshake flood |
+| Linux `netns` + `tc netem` lab script | `scripts/netns_lab.sh` | Implemented | Dual-veth lab script (`bash -n` verified; requires Linux/root to run) |
 
 ---
 
@@ -108,6 +111,8 @@ cargo test --workspace
 cargo run -p hodion --example ping_pong
 cargo run -p hodion --example live_migration
 cargo run -p hodion --example multipath_intents
+cargo bench -p hodion-core --bench core_control_plane
+cargo run --release -p hodion --example bench_suite
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
@@ -119,6 +124,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 - [RESEARCH.md](RESEARCH.md) — Prior art analysis (QUIC, Multipath QUIC, MPTCP, Iroh/`noq`, WireGuard, libp2p, WebRTC, scheduling literature) and why HODION focuses on the multi-interface control plane.
 - [ROADMAP.md](ROADMAP.md) — Incremental phases (0–6), measurable exit criteria, `noq` vs `tquic` evaluation spike, and testing methodology.
 - [THREAT_MODEL.md](THREAT_MODEL.md) — Security model covering peer impersonation, hijacking, replay, DoS/amplification, malicious peers, resource exhaustion, malformed packets, unauthorized path changes, and key compromise.
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — Real Phase 5 control-plane microbenchmarks and simulated `quinn` vs. `noq` workload measurements with honest caveats.
 - [docs/adr/](docs/adr/) — Recorded architectural decisions and trade-offs.
 
 ---

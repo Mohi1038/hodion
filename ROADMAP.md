@@ -72,7 +72,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling *(Implemented & Tested — Pending Benchmarks)*
+## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling *(Completed)*
 
 **Deliverables:**
 - Selected Multipath QUIC backend (`noq` or `tquic` per Phase 2/3 ADR) integrated behind `hodion-transport`.
@@ -91,7 +91,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 5 — Performance, Reliability Benchmarks & Hardening *(Next)*
+## Phase 5 — Performance, Reliability Benchmarks & Hardening *(Implemented & Benchmarked — Simulated/Loopback; Real Multi-NIC & `cargo-fuzz` Pending)*
 
 **Deliverables:**
 - Reproducible Criterion + Linux `netns` / `tc netem` benchmark suite measuring:
@@ -110,7 +110,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 6 — Stabilized Public API & Open-Source Release
+## Phase 6 — Developer-Ready Release *(Next)*
 
 **Deliverables:**
 - Stabilized `v0.x` public Rust API surface and SemVer policy.
