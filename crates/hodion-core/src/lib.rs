@@ -3,18 +3,77 @@
 //!
 //! # Maturity
 //!
-//! **Implemented & Tested (Phase 0–1):**
+//! **Implemented, Tested & Benchmarked (Phases 0–5):**
 //! - [`PeerId`], [`PeerIdParseError`], [`Keypair`], [`IdentityError`], and
 //!   [`PeerAuthPolicy`]
 //! - [`SessionId`], [`SessionState`], [`CloseReason`], and [`SessionEvent`]
-//! - [`PathId`] and [`PathState`]
-//! - [`StreamIntent`]
-//! - [`TransportCapabilities`]
-//! - [`InvalidStateTransition`]
+//! - [`PathId`], [`PathState`], [`PathRegistry`], [`ObservedPathMetrics`],
+//!   [`EstimatedPathMetrics`], and [`evaluate_path_health`]
+//! - [`ProbePolicy`], [`ProbeBudget`], [`RecoveryPolicy`], and
+//!   [`select_failover_action`]
+//! - [`StreamIntent`], [`SchedulerPolicy`], [`MultipathScheduler`], and
+//!   [`RedundantDeduplicator`]
+//! - [`EndpointFilterPolicy`], [`CandidateEndpoint`], and [`StaticPeerLocator`]
+//! - [`TransportCapabilities`] and [`InvalidStateTransition`]
 //!
 //! This crate intentionally contains no async runtime and no OS networking
 //! calls. It is designed to remain deterministic and fast to test on any
 //! platform.
+//!
+//! # Quick Example
+//!
+//! ```
+//! use core::time::Duration;
+//! use hodion_core::{
+//!     EstimatedPathMetrics, Keypair, MultipathScheduler, ObservedPathMetrics, PathCost,
+//!     PathDirective, PathId, PathSnapshot, PathState, SchedulerPolicy, SessionState, StreamIntent,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! // Identity signing and strict verification.
+//! let keypair = Keypair::generate()?;
+//! let payload = b"hodion control message";
+//! let sig = keypair.sign(payload);
+//! keypair.peer_id().verify(payload, &sig)?;
+//!
+//! // Explicit logical session FSM.
+//! let mut state = SessionState::Idle;
+//! state.transition(SessionState::Connecting)?;
+//! state.transition(SessionState::Active)?;
+//! assert_eq!(state, SessionState::Active);
+//!
+//! // Deterministic intent-driven scheduling without I/O.
+//! let fast_obs = ObservedPathMetrics {
+//!     srtt: Some(Duration::from_millis(12)),
+//!     cwnd: 65_536,
+//!     ..ObservedPathMetrics::default()
+//! };
+//! let slow_obs = ObservedPathMetrics {
+//!     srtt: Some(Duration::from_millis(80)),
+//!     cwnd: 65_536,
+//!     ..ObservedPathMetrics::default()
+//! };
+//! let paths = [
+//!     PathSnapshot {
+//!         id: PathId::new(0),
+//!         state: PathState::Active,
+//!         cost: PathCost::Unmetered,
+//!         estimated: EstimatedPathMetrics::derive(&slow_obs, 0, 0),
+//!         observed: slow_obs,
+//!     },
+//!     PathSnapshot {
+//!         id: PathId::new(1),
+//!         state: PathState::Active,
+//!         cost: PathCost::Unmetered,
+//!         estimated: EstimatedPathMetrics::derive(&fast_obs, 0, 0),
+//!         observed: fast_obs,
+//!     },
+//! ];
+//! let directive = SchedulerPolicy::default().schedule(&paths, StreamIntent::Interactive);
+//! assert_eq!(directive, PathDirective::Pin(PathId::new(1)));
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 

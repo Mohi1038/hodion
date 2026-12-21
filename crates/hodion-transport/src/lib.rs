@@ -2,18 +2,39 @@
 //!
 //! # Maturity
 //!
-//! - **Implemented & Tested (Phase 0–1):**
+//! - **Implemented & Tested (Phases 0–5):**
 //!   - [`TransportKind`] honest capability contracts.
 //!   - [`QuicEndpoint`], [`QuicConnection`], [`QuicSendStream`],
 //!     [`QuicRecvStream`], and [`QuicConfig`] backed by mainline `quinn` with
 //!     mutual Ed25519 RFC 7250 Raw Public Key authentication (TLS 1.3, 0-RTT
-//!     disabled).
-//! - **Planned (Phase 2/3 spike → Phase 4):** `noq` vs. `tquic` evaluation and
-//!   [`TransportKind::MultipathQuic`] adapter integration.
-//! - **Future / Optional:** [`TransportKind::TcpTls`] reconnect-only fallback.
+//!     disabled) and RFC 9000 socket rebind migration.
+//!   - [`MultipathEndpoint`], [`MultipathConnection`],
+//!     [`MultipathSendStream`], [`MultipathRecvStream`], and
+//!     [`MultipathConfig`] backed by `noq` (`draft-ietf-quic-multipath`)
+//!     reusing the same RFC 7250 authentication layer.
+//!   - Deterministic loopback impairment proxy ([`sim::ImpairmentProxy`]).
+//! - **Not Implemented (Optional Future):** [`TransportKind::TcpTls`]
+//!   reconnect-only fallback.
 //!
-//! `quinn` and `rustls` types are deliberately kept private so upper crates
-//! remain decoupled from any single transport library.
+//! `quinn`, `noq`, and `rustls` types are deliberately kept private so upper
+//! crates remain decoupled from any single transport library.
+//!
+//! # Quick Example
+//!
+//! ```
+//! use hodion_transport::TransportKind;
+//!
+//! let quic = TransportKind::Quic.capabilities();
+//! assert!(quic.single_path_migration);
+//! assert!(!quic.concurrent_multipath);
+//!
+//! let mp = TransportKind::MultipathQuic.capabilities();
+//! assert!(mp.concurrent_multipath);
+//!
+//! let tcp = TransportKind::TcpTls.capabilities();
+//! assert!(tcp.reconnect_only);
+//! assert!(!tcp.single_path_migration);
+//! ```
 
 #![forbid(unsafe_code)]
 

@@ -3,12 +3,14 @@
 //!
 //! # Maturity
 //!
-//! **Current Milestone: Phase 4 (Concurrent Multipath & Intent-Driven Scheduling).**
+//! **Release: `v0.1.0` (Phases 0–6 — Developer Preview; not yet Production-ready).**
 //!
-//! - **Implemented & Tested (Phase 0–4):**
+//! - **Implemented, Tested & Benchmarked:**
 //!   - Ed25519 [`Keypair`], [`PeerId`], [`PeerAuthPolicy`], strict signature
 //!     verification, and mutual TLS 1.3 authentication via RFC 7250 Raw Public
 //!     Keys (0-RTT disabled) shared across both `quinn` and `noq` backends.
+//!   - Validated [`NodeConfig`] (`from_env`, `validate`) and owner-only
+//!     (`0o600` on Unix) keypair persistence ([`load_or_generate_keypair`]).
 //!   - Explicit [`SessionState`] and [`PathState`] FSMs, [`SessionEvent`],
 //!     [`CloseReason`], [`RecoveryPolicy`], and deterministic failover selection.
 //!   - Single-path [`Node`] / [`Session`] (`quinn`) with live RFC 9000 socket
@@ -20,8 +22,31 @@
 //!   - OS interface discovery ([`discover_interfaces`]), dynamic
 //!     [`InterfaceWatcher`], and per-NIC UDP binding ([`bind_udp_to_interface`]).
 //!   - Deterministic loopback UDP impairment proxy ([`sim`]) for testing.
-//! - **Planned (Phases 5–6):** Reproducible `netns`/`tc netem` & Criterion
-//!   benchmark suite, fuzzing, and stabilized v0.x public release.
+//! - **Pre-`1.0` Gates Still Pending:** Physical multi-NIC roaming hardware
+//!   validation, executing `scripts/netns_lab.sh` on Linux/CI, continuous
+//!   `cargo-fuzz` runs, and an independent third-party cryptographic audit.
+//!
+//! # Quickstart
+//!
+//! ```no_run
+//! use hodion::{NodeBuilder, NodeConfig};
+//!
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let config = NodeConfig::default();
+//! config.validate()?;
+//!
+//! let node = NodeBuilder::from_config(&config)?.build()?;
+//!
+//! println!(
+//!     "listening as {} on {}",
+//!     node.local_peer_id().short_hex(),
+//!     node.local_addr()?
+//! );
+//! node.close();
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 

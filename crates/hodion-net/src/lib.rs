@@ -3,10 +3,24 @@
 //!
 //! # Maturity
 //!
-//! **Status: Phase 2 (Implemented & Tested).**
-//! - **Implemented & Tested:** [`NetworkInterface`], [`InterfaceEvent`],
-//!   [`discover_interfaces`], deterministic [`diff_snapshots`],
-//!   [`InterfaceWatcher`], and [`bind_udp_to_interface`].
+//! **Implemented & Tested (Phases 2–6; verified on macOS `aarch64`, Linux/Windows API-targeted):**
+//! - [`NetworkInterface`], [`InterfaceEvent`], [`discover_interfaces`],
+//!   deterministic [`diff_snapshots`], [`InterfaceWatcher`], and
+//!   [`bind_udp_to_interface`].
+//!
+//! # Quick Example
+//!
+//! ```
+//! use hodion_net::{diff_snapshots, discover_interfaces};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let before = discover_interfaces()?;
+//! assert!(!before.is_empty());
+//! let events = diff_snapshots(&before, &before);
+//! assert!(events.is_empty());
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 
