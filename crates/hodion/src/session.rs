@@ -1,13 +1,14 @@
-//! Logical session handle orchestrating lifecycle state and events.
+//! Logical session handle orchestrating lifecycle state, path migration,
+//! and events.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
 use hodion_core::{
-    CloseReason, ObservedPathMetrics, PeerId, SessionEvent, SessionId, SessionState, StreamIntent,
-    TransportCapabilities,
+    CloseReason, ObservedPathMetrics, PathEndpoint, PathId, PathRecord, PathRegistry, PathState,
+    PeerId, SessionEvent, SessionId, SessionState, StreamIntent, TransportCapabilities,
 };
 use hodion_transport::QuicConnection;
 use tokio::sync::{OnceCell, broadcast, watch};
@@ -33,6 +34,9 @@ struct SessionInner {
     id: SessionId,
     remote_peer: PeerId,
     conn: QuicConnection,
+    local_addr: RwLock<SocketAddr>,
+    paths: RwLock<PathRegistry>,
+    active_path: RwLock<Option<PathId>>,
     state: watch::Sender<SessionState>,
     events: broadcast::Sender<SessionEvent>,
     close_reason: OnceCell<CloseReason>,
@@ -50,6 +54,8 @@ impl Drop for SessionInner {
 impl Session {
     pub(crate) fn from_active_connection(
         id: SessionId,
+        local_addr: SocketAddr,
+        local_interface: Option<String>,
         conn: QuicConnection,
     ) -> Result<Self, HodionError> {
         let mut initial = SessionState::Idle;
@@ -57,6 +63,17 @@ impl Session {
         initial.transition(SessionState::Active)?;
 
         let remote_peer = conn.remote_peer();
+        let remote_addr = conn.remote_addr();
+        let mut registry = PathRegistry::default();
+        let active_path_id = register_active_path(
+            &mut registry,
+            PathEndpoint {
+                local_interface,
+                local_addr,
+                remote_addr,
+            },
+        );
+
         let (state_tx, _) = watch::channel(initial);
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
 
@@ -64,6 +81,9 @@ impl Session {
             id,
             remote_peer,
             conn: conn.clone(),
+            local_addr: RwLock::new(local_addr),
+            paths: RwLock::new(registry),
+            active_path: RwLock::new(active_path_id),
             state: state_tx,
             events: events_tx,
             close_reason: OnceCell::new(),
@@ -82,7 +102,8 @@ impl Session {
         tracing::info!(
             session_id = %id,
             peer_id = %remote_peer.short_hex(),
-            remote_addr = %inner.conn.remote_addr(),
+            %local_addr,
+            %remote_addr,
             from = %SessionState::Connecting,
             to = %SessionState::Active,
             "session active"
@@ -107,6 +128,31 @@ impl Session {
     #[must_use]
     pub fn remote_addr(&self) -> SocketAddr {
         self.inner.conn.remote_addr()
+    }
+
+    /// Returns the local socket address currently bound for this session.
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.inner
+            .local_addr
+            .read()
+            .map_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)), |guard| *guard)
+    }
+
+    /// Returns the currently active [`PathId`], if any.
+    #[must_use]
+    pub fn active_path_id(&self) -> Option<PathId> {
+        self.inner.active_path.read().ok().and_then(|g| *g)
+    }
+
+    /// Returns a snapshot of all paths tracked in this session's registry.
+    #[must_use]
+    pub fn path_snapshot(&self) -> Vec<PathRecord> {
+        self.inner
+            .paths
+            .read()
+            .map(|g| g.paths().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Returns the current logical [`SessionState`].
@@ -142,7 +188,7 @@ impl Session {
 
     /// Opens a new bidirectional stream annotated with `intent`.
     ///
-    /// In **Phase 1** (single-path QUIC), `intent` is recorded for metadata
+    /// In Phases 1–3 (single-path QUIC), `intent` is recorded for metadata
     /// and structured tracing only; multipath scheduling takes effect in
     /// **Phase 4**.
     ///
@@ -233,6 +279,55 @@ impl Session {
         self.inner.mark_closed(close_reason);
         self.inner.conn.close(0, reason.as_bytes());
     }
+
+    pub(crate) fn record_path_migration(
+        &self,
+        from_local: SocketAddr,
+        to_local: SocketAddr,
+        interface: Option<&str>,
+    ) {
+        let remote_addr = self.inner.conn.remote_addr();
+        if let Ok(mut guard) = self.inner.local_addr.write() {
+            *guard = to_local;
+        }
+        let new_id = if let Ok(mut paths) = self.inner.paths.write() {
+            if let Ok(active_guard) = self.inner.active_path.read()
+                && let Some(prev_id) = *active_guard
+            {
+                let _ = paths.transition(prev_id, PathState::Closed);
+            }
+            register_active_path(
+                &mut paths,
+                PathEndpoint {
+                    local_interface: interface.map(str::to_owned),
+                    local_addr: to_local,
+                    remote_addr,
+                },
+            )
+        } else {
+            None
+        };
+        if let Some(id) = new_id
+            && let Ok(mut active_guard) = self.inner.active_path.write()
+        {
+            *active_guard = Some(id);
+        }
+
+        tracing::info!(
+            session_id = %self.inner.id,
+            peer_id = %self.inner.remote_peer.short_hex(),
+            %from_local,
+            %to_local,
+            %remote_addr,
+            ?interface,
+            "session migrated to new local path"
+        );
+        let _ = self.inner.events.send(SessionEvent::PathMigrated {
+            from_local,
+            to_local,
+            remote_addr,
+        });
+    }
 }
 
 impl SessionInner {
@@ -263,4 +358,11 @@ impl SessionInner {
             let _ = self.events.send(SessionEvent::Closed { reason });
         }
     }
+}
+
+fn register_active_path(registry: &mut PathRegistry, endpoint: PathEndpoint) -> Option<PathId> {
+    let id = registry.register_candidate(endpoint).ok()?;
+    let _ = registry.transition(id, PathState::Validating);
+    let _ = registry.transition(id, PathState::Active);
+    Some(id)
 }

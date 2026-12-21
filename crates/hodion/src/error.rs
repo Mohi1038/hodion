@@ -26,4 +26,15 @@ pub enum HodionError {
     /// No permitted candidate endpoint succeeded when dialing a peer.
     #[error("no reachable permitted endpoints for peer {0}")]
     NoReachableEndpoints(PeerId),
+    /// Live migration was requested on a transport that does not support it.
+    #[error("underlying transport does not support live path migration")]
+    MigrationUnsupported,
+    /// Automatic session recovery exhausted all attempts or its timeout.
+    #[error("session recovery exhausted for peer {peer_id} after {attempts} attempts")]
+    RecoveryExhausted {
+        /// Remote peer identity being recovered.
+        peer_id: PeerId,
+        /// Number of dial attempts performed.
+        attempts: u32,
+    },
 }

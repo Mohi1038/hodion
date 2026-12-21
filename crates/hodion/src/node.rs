@@ -1,6 +1,6 @@
 //! Local HODION node builder and endpoint runtime.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 
 use hodion_core::{EndpointFilterPolicy, Keypair, PeerAuthPolicy, PeerId, SessionId, SessionState};
 use hodion_net::{NetworkInterface, bind_udp_to_interface};
@@ -83,7 +83,7 @@ impl NodeBuilder {
             None => Keypair::generate()?,
         };
         let local_peer_id = keypair.peer_id();
-        let endpoint = if let Some(interface) = self.bind_interface {
+        let (endpoint, local_interface) = if let Some(interface) = self.bind_interface {
             let socket = bind_udp_to_interface(&interface, self.bind_addr)?;
             tracing::info!(
                 peer_id = %local_peer_id.short_hex(),
@@ -91,9 +91,11 @@ impl NodeBuilder {
                 bind_addr = %self.bind_addr,
                 "pinned node UDP socket to interface"
             );
-            QuicEndpoint::from_udp_socket(socket, keypair, &self.transport_config)?
+            let ep = QuicEndpoint::from_udp_socket(socket, keypair, &self.transport_config)?;
+            (ep, Some(interface.name))
         } else {
-            QuicEndpoint::bind(self.bind_addr, keypair, &self.transport_config)?
+            let ep = QuicEndpoint::bind(self.bind_addr, keypair, &self.transport_config)?;
+            (ep, None)
         };
         let local_addr = endpoint.local_addr()?;
 
@@ -105,6 +107,7 @@ impl NodeBuilder {
 
         Ok(Node {
             local_peer_id,
+            local_interface,
             endpoint,
         })
     }
@@ -115,6 +118,7 @@ impl NodeBuilder {
 #[derive(Debug, Clone)]
 pub struct Node {
     local_peer_id: PeerId,
+    local_interface: Option<String>,
     endpoint: QuicEndpoint,
 }
 
@@ -166,7 +170,15 @@ impl Node {
         );
 
         match self.endpoint.connect(remote_peer, remote_addr).await {
-            Ok(conn) => Session::from_active_connection(session_id, conn),
+            Ok(conn) => {
+                let local_addr = self.endpoint.local_addr()?;
+                Session::from_active_connection(
+                    session_id,
+                    local_addr,
+                    self.local_interface.clone(),
+                    conn,
+                )
+            }
             Err(err) => {
                 let _ = state.transition(SessionState::Closed);
                 tracing::warn!(
@@ -241,8 +253,92 @@ impl Node {
             return Ok(None);
         };
         let session_id = SessionId::generate()?;
-        let session = Session::from_active_connection(session_id, conn)?;
+        let local_addr = self.endpoint.local_addr()?;
+        let session = Session::from_active_connection(
+            session_id,
+            local_addr,
+            self.local_interface.clone(),
+            conn,
+        )?;
         Ok(Some(session))
+    }
+
+    /// Rebinds this node's endpoint to a new UDP socket, initiating RFC 9000
+    /// connection migration on all active sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::Transport`] if rebinding fails.
+    pub fn rebind_socket(&self, socket: UdpSocket) -> Result<SocketAddr, HodionError> {
+        Ok(self.endpoint.rebind(socket)?)
+    }
+
+    /// Pins a fresh UDP socket to `interface` at `local_addr` and rebinds this
+    /// node's endpoint to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::Net`] if socket creation/pinning fails or
+    /// [`HodionError::Transport`] if rebinding fails.
+    pub fn rebind_interface(
+        &self,
+        interface: &NetworkInterface,
+        local_addr: SocketAddr,
+    ) -> Result<SocketAddr, HodionError> {
+        let socket = bind_udp_to_interface(interface, local_addr)?;
+        self.rebind_socket(socket)
+    }
+
+    /// Rebinds this node's endpoint to `socket` and records a
+    /// [`hodion_core::SessionEvent::PathMigrated`] event on `session`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::MigrationUnsupported`] if the transport does not
+    /// support live path migration, [`HodionError::SessionClosed`] if closed,
+    /// or [`HodionError::Transport`] if rebinding fails.
+    pub fn migrate_session_to_socket(
+        &self,
+        session: &Session,
+        socket: UdpSocket,
+    ) -> Result<SocketAddr, HodionError> {
+        if !session.capabilities().single_path_migration {
+            return Err(HodionError::MigrationUnsupported);
+        }
+        if session.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        let from_local = self.local_addr()?;
+        let to_local = self.rebind_socket(socket)?;
+        session.record_path_migration(from_local, to_local, None);
+        Ok(to_local)
+    }
+
+    /// Pins a fresh UDP socket to `interface` at `local_addr`, rebinds this
+    /// node's endpoint to it, and records a
+    /// [`hodion_core::SessionEvent::PathMigrated`] event on `session`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::MigrationUnsupported`],
+    /// [`HodionError::SessionClosed`], [`HodionError::Net`], or
+    /// [`HodionError::Transport`].
+    pub fn migrate_session_to_interface(
+        &self,
+        session: &Session,
+        interface: &NetworkInterface,
+        local_addr: SocketAddr,
+    ) -> Result<SocketAddr, HodionError> {
+        if !session.capabilities().single_path_migration {
+            return Err(HodionError::MigrationUnsupported);
+        }
+        if session.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        let from_local = self.local_addr()?;
+        let to_local = self.rebind_interface(interface, local_addr)?;
+        session.record_path_migration(from_local, to_local, Some(&interface.name));
+        Ok(to_local)
     }
 
     /// Closes the local endpoint and unblocks any pending [`Self::accept`]
