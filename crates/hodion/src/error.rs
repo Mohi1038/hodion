@@ -5,9 +5,14 @@ use hodion_net::NetError;
 use hodion_transport::TransportError;
 use thiserror::Error;
 
+use crate::config::ConfigError;
+
 /// Unified error type returned by HODION runtime operations.
 #[derive(Debug, Error)]
 pub enum HodionError {
+    /// Configuration validation, environment override, or keyfile error.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
     /// Cryptographic identity or randomness error.
     #[error(transparent)]
     Identity(#[from] IdentityError),

@@ -21,6 +21,7 @@ use hodion_transport::{
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, broadcast, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::config::NodeConfig;
 use crate::error::HodionError;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
@@ -53,6 +54,23 @@ impl Default for MultipathNodeBuilder {
 }
 
 impl MultipathNodeBuilder {
+    /// Validates `config` and initializes a [`MultipathNodeBuilder`] from its
+    /// multipath and scheduler settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::Config`] if `config` fails validation.
+    pub fn from_config(config: &NodeConfig) -> Result<Self, HodionError> {
+        config.validate()?;
+        Ok(Self {
+            identity: None,
+            bind_addr: config.bind_addr,
+            bind_interface: None,
+            multipath_config: config.multipath.clone(),
+            scheduler: config.scheduler,
+        })
+    }
+
     /// Sets the Ed25519 identity keypair (randomly generated if omitted).
     #[must_use]
     pub fn identity(mut self, identity: Keypair) -> Self {

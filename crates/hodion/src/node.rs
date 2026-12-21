@@ -9,6 +9,7 @@ use hodion_core::{
 use hodion_net::{NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{QuicConfig, QuicEndpoint};
 
+use crate::config::NodeConfig;
 use crate::error::HodionError;
 use crate::locator::PeerLocator;
 use crate::session::{RecoveryDriver, Session};
@@ -34,6 +35,22 @@ impl Default for NodeBuilder {
 }
 
 impl NodeBuilder {
+    /// Validates `config` and initializes a [`NodeBuilder`] from its
+    /// single-path settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::Config`] if `config` fails validation.
+    pub fn from_config(config: &NodeConfig) -> Result<Self, HodionError> {
+        config.validate()?;
+        Ok(Self {
+            identity: None,
+            bind_addr: config.bind_addr,
+            bind_interface: None,
+            transport_config: config.quic.clone(),
+        })
+    }
+
     /// Sets the Ed25519 identity keypair for this node.
     ///
     /// If omitted, a fresh random keypair is generated during [`Self::build`].

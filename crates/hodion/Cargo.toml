@@ -17,6 +17,7 @@ hodion-transport.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

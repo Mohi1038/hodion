@@ -25,6 +25,7 @@
 
 #![forbid(unsafe_code)]
 
+mod config;
 mod error;
 mod locator;
 mod multipath;
@@ -32,6 +33,9 @@ mod node;
 mod session;
 mod stream;
 
+pub use config::{
+    ConfigError, NodeConfig, load_keypair_file, load_or_generate_keypair, save_keypair_file,
+};
 pub use error::HodionError;
 pub use hodion_core::{
     CandidateEndpoint, CloseReason, DEFAULT_DEDUP_WINDOW, DEFAULT_MAX_PATHS_PER_SESSION,
