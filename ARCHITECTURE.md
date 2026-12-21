@@ -73,7 +73,7 @@ HODION starts with a lean **4-crate workspace** (see [ADR-0003](docs/adr/0003-wo
               | hodion-core  |   (Pure sans-I/O domain types, FSMs, future scheduler)
               +--------------+
 ```
-*(In Phase 0, `hodion-net` holds only standalone passive interface descriptors and has no dependency on `hodion-core`; a `hodion-net -> hodion-core` edge will be added in Phase 2 when path descriptors reference `PathId` / `StreamIntent`.)*
+*(As of Phase 2, `hodion-net` has no dependency on `hodion-core`, keeping OS discovery/binding completely decoupled from domain state machines.)*
 
 - All four crates currently enforce `#![forbid(unsafe_code)]` and inherit workspace lints (`unsafe_code = "deny"`, `missing_docs = "warn"`, `unreachable_pub = "warn"`, `clippy::pedantic = "warn"`, `unwrap_used = "deny"`, `expect_used = "warn"`, `todo = "warn"`).
 - When `hodion-net` introduces OS FFI/socket-option calls in Phase 2, any `unsafe` blocks will be strictly localized inside platform modules behind safe Rust interfaces, keeping `hodion-core` and `hodion` free of `unsafe`.
@@ -88,24 +88,22 @@ HODION starts with a lean **4-crate workspace** (see [ADR-0003](docs/adr/0003-wo
 - **Phase 1 (Tested, [ADR-0002](docs/adr/0002-peer-identity-and-auth.md)):** Mutual peer authentication directly inside the QUIC TLS 1.3 handshake via **RFC 7250 Raw Public Keys** encoding the Ed25519 public key in an RFC 8410 `SubjectPublicKeyInfo` DER structure. No CA dependency, no X.509 certificate chain, no extra handshake RTT, and 0-RTT early data disabled.
 - **Explicit separation:** `PeerId` never encodes IP addresses or ports. Identity-to-endpoint resolution is delegated to a pluggable `PeerLocator` abstraction (Phase 2+).
 
-### 4.2 Path Discovery Engine (`hodion-net` — Phase 0 descriptors Implemented; OS logic Planned for Phase 2)
-- **Phase 0 (Implemented):** Passive, platform-independent enums: `InterfaceKind` (`Ethernet`, `Wifi`, `Cellular`, `Usb`, `Loopback`, `Other`), `InterfaceCost` (`Unmetered`, `Metered`, `Unknown`), `InterfaceOperationalState` (`Up`, `Down`, `Unknown`).
-- **Phase 2 (Planned):**
-  - Dynamic interface enumeration and link-change notifications per OS:
-    - **macOS:** `getifaddrs` / routing socket / `SCDynamicStore` or `NWPathMonitor` equivalents.
-    - **Linux:** `rtnetlink` (`NETLINK_ROUTE`) address and link state events.
-    - **Windows:** IP Helper APIs (`NotifyIpInterfaceChange` / `GetAdaptersAddresses`).
-  - **Per-interface UDP socket binding** (critical because binding to `0.0.0.0` routes all packets over the single OS default gateway):
-    - **macOS:** `IP_BOUND_IF` / `IPV6_BOUND_IF`.
-    - **Linux:** `SO_BINDTODEVICE` (noting privilege/capability requirements and `rp_filter` / source-based policy routing interactions).
-    - **Windows:** `IP_UNICAST_IF` / `IPV6_UNICAST_IF`.
-  - **Pluggable `PeerLocator`:** Resolves `PeerId` → candidate `SocketAddr` list. Initial scope (Phases 1–3) is direct IP / LAN / at-least-one-reachable-endpoint (see [ADR-0004](docs/adr/0004-initial-topology-scope.md)).
+### 4.2 Path Discovery Engine (`hodion-net` & `hodion-core` — Tested in Phase 2)
+- **Implemented & Tested (Phase 2):**
+  - `discover_interfaces()` via `if-addrs` with conservative, honest classification (`lo*` → `Loopback`, `pdp_ip*`/`wwan*`/`wwp*` → `Cellular`, `wlan*`/`wlp*` → `Wifi`, `eth*`/`enp*`/`eno*` → `Ethernet`, `usb*` → `Usb`, ambiguous names such as macOS `en*` → `Other`).
+  - Deterministic `diff_snapshots()` and live `InterfaceWatcher` (abort-on-drop `Weak`-referenced polling task; upgradable internally to event-driven `rtnetlink` / `SCDynamicStore`).
+  - Per-interface UDP socket binding via safe `socket2` (`bind_udp_to_interface`):
+    - **Apple platforms & Windows:** `bind_device_by_index_v4` / `bind_device_by_index_v6` (`IP_BOUND_IF` / `IPV6_BOUND_IF` / `IP_UNICAST_IF`).
+    - **Linux & Android:** `bind_device` (`SO_BINDTODEVICE`, noting privilege and `rp_filter` interactions).
+  - **Pluggable `PeerLocator` & `EndpointFilterPolicy`:** Resolves `PeerId` → untrusted candidate `SocketAddr`s, always rejecting port `0`, unspecified, and multicast addresses, applying loopback/private/link-local rules and per-peer candidate caps. Initial topology scope remains direct IP / LAN / at-least-one-reachable-endpoint ([ADR-0004](docs/adr/0004-initial-topology-scope.md)).
 
-### 4.3 Path Telemetry & Health Engine (Designed — Phase 2)
+### 4.3 Path Telemetry & Health Engine (`hodion-core` & `hodion-transport` — Tested in Phase 2)
 Separates **observed** metrics from **estimated** metrics to prevent feedback loops and excessive probing:
-- **Observed (from transport ACKs/counters — zero extra wire traffic):** smoothed RTT (`srtt`), RTT variance (`rttvar`), packet loss ratio, bytes in flight, congestion window (`cwnd`), last-received monotonic timestamp, ECN marks where exposed.
-- **Estimated / derived:** jitter estimate, available send headroom, stability score, degradation/recovery hysteresis timers.
-- **Active probing:** Strictly rate-limited with exponential backoff and bound by QUIC's 3x anti-amplification budget on unvalidated paths. Used only to validate candidate paths and keep warm standby paths fresh when idle.
+- **Observed (`ObservedPathMetrics`, read via `QuicConnection::observed_metrics`):** smoothed RTT, loss ratio (from `sent_packets`/`lost_packets`), congestion window, last inbound activity timestamp.
+- **Estimated (`EstimatedPathMetrics::derive`):** jitter (`rtt_var`), congestion headroom, bounded deterministic stability score in `[0.0, 1.0]`, consecutive probe failures, and recovery hysteresis streak.
+- **Active probing (`ProbePolicy`, `ProbeBudget`, `next_probe_delay`):** Suppresses redundant probes on healthy paths carrying traffic, applies capped exponential backoff on impaired/validating paths, and enforces the 3× anti-amplification budget on unvalidated paths.
+- **Bounded `PathRegistry`:** Deduplicates tuples, enforces `DEFAULT_MAX_PATHS_PER_SESSION = 16`, evaluates health transitions with hysteresis, and cascades `mark_interface_down(name)` transitions to `Failed`.
+- **Simulated impairment harness (`hodion::sim::ImpairmentProxy`):** Deterministic loopback UDP proxy injecting latency, jitter, packet loss, and blackholes for fast cross-platform testing (explicitly distinct from Linux `netns`/`tc netem` and real multi-NIC tests).
 
 ### 4.4 Session Manager (`hodion-core` — FSM Tested; `hodion` Phase 1 Orchestration — Tested)
 - Owns `SessionId([u8; 16])`, authenticated remote `PeerId`, `SessionState`, `CloseReason`, and `SessionEvent` broadcasts (`StateChanged`, `Closed`). Bound path sets and multi-path stream registries arrive in Phases 2–4.

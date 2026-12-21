@@ -23,7 +23,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 1 — Real Authenticated Logical Session (Single Path) *(Implemented & Tested — Pending Review)*
+## Phase 1 — Real Authenticated Logical Session (Single Path) *(Completed)*
 
 **Deliverables:**
 - Ed25519 keypair generation, persistence helpers, and mutual peer authentication inside QUIC TLS 1.3 (RFC 7250 Raw Public Key / pinned self-signed Ed25519 cert; [ADR-0002](docs/adr/0002-peer-identity-and-auth.md)).
@@ -40,7 +40,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 2 — Multi-Interface Network Awareness & Telemetry *(Next)*
+## Phase 2 — Multi-Interface Network Awareness & Telemetry *(Implemented & Tested — Pending Review)*
 
 **Deliverables:**
 - OS interface enumeration and live link-change watchers in `hodion-net` (macOS + Linux initially; Windows abstraction boundary documented).
@@ -49,7 +49,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 - Path registry + observed transport metric ingestion (RTT, RTT variance, loss, cwnd, bytes in flight) separated from estimated metrics.
 - Rate-limited, anti-amplification-compliant active probing for candidate/standby paths.
 - Deterministic in-process packet-impairment test harness (delay, jitter, loss, reordering, blackhole) for fast cross-platform testing on macOS and CI.
-- **Time-boxed Multipath QUIC evaluation spike:** compare `noq` vs. `tquic` on draft compliance, per-path metric visibility, custom scheduler hookability, Tokio ergonomics, build footprint, and maintenance velocity. Record outcome as a new ADR before Phase 4.
+- **Time-boxed Multipath QUIC evaluation spike:** completed in [ADR-0005](docs/adr/0005-multipath-quic-backend.md) selecting `noq` over `tquic` for Phase 4 (with scheduler-hook verification as the Phase 4 entry gate).
 
 **Exit Criteria:**
 - Dynamic OS interface add/remove/IP changes are observed live without restart.
@@ -58,7 +58,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 3 — Path Failure Detection, Migration & Session Continuity
+## Phase 3 — Path Failure Detection, Migration & Session Continuity *(Next)*
 
 **Deliverables:**
 - Fast path failure detection with hysteresis to prevent flapping.

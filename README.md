@@ -4,8 +4,8 @@
 
 Modern devices routinely carry multiple IP-capable interfaces (Ethernet, Wi-Fi, 4G/5G cellular, USB tethering), yet most applications remain tied to a single OS default route and a transient IP/port 4-tuple. When links degrade or switch, applications absorb the failure. HODION aims to provide the missing **multi-interface control plane and intent-driven multipath session layer** above standardized encrypted transports (QUIC and Multipath QUIC).
 
-> **Project status:** Phase 1 — Real Authenticated Logical Session (Single Path).
-> Ed25519 mutual authentication via RFC 7250 Raw Public Keys over single-path `quinn`, logical sessions, bidirectional streams, unreliable datagrams, and structured `tracing` are implemented and tested. OS multi-interface discovery, path migration, and multipath scheduling remain planned for Phases 2–4. See [ROADMAP.md](ROADMAP.md) for the phased plan and exit criteria.
+> **Project status:** Phase 2 — Multi-Interface Network Awareness & Telemetry.
+> Mutual Ed25519 RPK authentication over single-path `quinn`, logical sessions, streams/datagrams, OS interface discovery, dynamic watching, per-NIC UDP socket binding (`socket2`), pluggable `PeerLocator` + endpoint filtering, observed/estimated path health telemetry, rate-limited probing with 3× anti-amplification, a deterministic simulated UDP impairment proxy, and ADR-0005 (`noq` vs. `tquic`) are implemented and tested. Automated migration, session recovery across real interface transitions, and concurrent multipath scheduling remain planned for Phases 3–4. See [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -45,14 +45,21 @@ HODION tracks every component with explicit maturity stages:
 | `StreamIntent` | `hodion-core` | Implemented | Recorded as stream metadata in Phase 1; scheduled in Phase 4 |
 | `TransportCapabilities` | `hodion-core` | Implemented | Passive capability contract |
 | `InvalidStateTransition` | `hodion-core` | Tested | Shared FSM error type |
-| `InterfaceKind`, `InterfaceCost`, `InterfaceOperationalState` | `hodion-net` | Implemented | Passive descriptors only; OS discovery is Planned (Phase 2) |
-| OS interface discovery & per-NIC socket binding | `hodion-net` | Planned | Phase 2 (`IP_BOUND_IF`, `SO_BINDTODEVICE`, `IP_UNICAST_IF`) |
+| `InterfaceKind`, `InterfaceCost`, `InterfaceOperationalState`, `NetworkInterface`, `InterfaceEvent` | `hodion-net` | Tested | Honest OS classification + deterministic snapshot diffing |
+| OS interface discovery (`discover_interfaces`) & `InterfaceWatcher` | `hodion-net` | Tested | `if-addrs` baseline with abort-on-drop polling watcher |
+| Per-NIC UDP socket binding (`bind_udp_to_interface`) | `hodion-net` | Tested | Safe `socket2` (`IP_BOUND_IF` / `SO_BINDTODEVICE` / `IP_UNICAST_IF`) |
+| Path telemetry (`ObservedPathMetrics`, `EstimatedPathMetrics`, `evaluate_path_health`) | `hodion-core` | Tested | Observed vs. derived metrics with hysteresis |
+| Probe scheduling & 3× anti-amplification (`ProbePolicy`, `ProbeBudget`) | `hodion-core` | Tested | Suppresses redundant probes on active traffic |
+| Bounded `PathRegistry`, `PathEndpoint`, `PathRecord` | `hodion-core` | Tested | Deduplicates tuples, caps paths, handles interface-down |
+| `EndpointFilterPolicy`, `CandidateEndpoint`, `StaticPeerLocator` | `hodion-core` | Tested | Rejects invalid/disallowed ranges before dialing |
+| `PeerLocator` trait & `Node::connect_peer` / `NodeBuilder::bind_interface` | `hodion` | Tested | Phase 2 integration tests passing |
+| Live QUIC metrics & `QuicEndpoint::from_udp_socket` | `hodion-transport` | Tested | Reads real `quinn` path stats without extra wire traffic |
+| Deterministic UDP impairment proxy (`hodion::sim::ImpairmentProxy`) | `hodion-transport` | Tested | **Simulated** loopback harness (not `netns`/`tc netem`) |
 | `TransportKind` capability contracts | `hodion-transport` | Tested | Honest declarations for `Quic`, `MultipathQuic`, `TcpTls` |
-| QUIC single-path adapter (`quinn`) | `hodion-transport` | Tested | Phase 1; `quinn`/`rustls` kept private |
+| QUIC single-path adapter (`quinn`) | `hodion-transport` | Tested | Phase 1–2; `quinn`/`rustls` kept private |
 | Peer authentication (Ed25519 RPK in TLS 1.3) | `hodion-transport` | Tested | RFC 7250 Raw Public Keys; 0-RTT disabled (ADR-0002) |
-| Public async API (`Node`, `Session`, `BidiStream`, datagrams) | `hodion` | Tested | Single-path Phase 1 runtime with `tracing` events |
-| Multipath QUIC backend (`noq` vs `tquic` spike) | `hodion-transport` | Planned | Spike in Phase 2/3; integration in Phase 4 |
-| Path telemetry & adaptive probing | `hodion-core` / `hodion` | Designed | Phase 2 |
+| Public async API (`Node`, `Session`, `BidiStream`, datagrams) | `hodion` | Tested | Single-path Phase 1–2 runtime with `tracing` events |
+| Multipath QUIC backend (`noq` selected per [ADR-0005](docs/adr/0005-multipath-quic-backend.md)) | `hodion-transport` | Designed | Integration scheduled for Phase 4 (MSRV → 1.89) |
 | Path migration & session recovery | `hodion` | Designed | Phase 3 |
 | Intent-aware multipath scheduler | `hodion-core` | Designed | Phase 4 |
 | Benchmark suite (`netns` / `tc netem`) | `benches/` | Planned | Phase 5 |
@@ -75,7 +82,8 @@ hodion/
 │       ├── 0001-transport-strategy.md
 │       ├── 0002-peer-identity-and-auth.md
 │       ├── 0003-workspace-structure.md
-│       └── 0004-initial-topology-scope.md
+│       ├── 0004-initial-topology-scope.md
+│       └── 0005-multipath-quic-backend.md
 └── crates/
     ├── hodion-core/            # Pure sans-I/O domain types & explicit FSMs
     ├── hodion-net/             # Interface descriptors & future OS multi-homing
