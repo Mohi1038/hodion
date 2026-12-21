@@ -1,0 +1,22 @@
+[package]
+name = "hodion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Public facade crate for the HODION multi-path device-to-device communication layer."
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+hodion-core.workspace = true
+hodion-net.workspace = true
+hodion-transport.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
