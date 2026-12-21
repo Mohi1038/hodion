@@ -10,7 +10,7 @@ use std::sync::Arc;
 use hodion_core::{DynamicAuthPolicy, Keypair, PeerId};
 use rustls::client::AlwaysResolvesClientRawPublicKeys;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{WebPkiSupportedAlgorithms, ring, verify_tls13_signature_with_raw_key};
+use rustls::crypto::{WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls13_signature_with_raw_key};
 use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
@@ -245,15 +245,10 @@ impl ClientCertVerifier for HodionClientVerifier {
     }
 }
 
-/// Returns the `ring`-based rustls crypto provider used in Phase 1.
-///
-/// `rustls 0.23.49+` marks `ring::default_provider` deprecated because `ring`
-/// lacks post-quantum key agreement (explicitly deferred in
-/// `THREAT_MODEL.md`). Switching to `aws-lc-rs` is deferred until the
-/// Phase 2/3 transport evaluation spike.
-#[allow(deprecated)]
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(ring::default_provider())
+/// Returns the `aws-lc-rs` rustls crypto provider with post-quantum hybrid
+/// key exchange (`X25519MLKEM768`) preferred when available.
+fn aws_lc_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(aws_lc_rs::default_provider())
 }
 
 /// Builds a server TLS 1.3 configuration using RFC 7250 Raw Public Keys with
@@ -262,7 +257,7 @@ pub(crate) fn build_server_tls_config(
     keypair: &Keypair,
     auth_policy: DynamicAuthPolicy,
 ) -> Result<ServerConfig, TransportError> {
-    let provider = ring_provider();
+    let provider = aws_lc_provider();
     let algs = provider.signature_verification_algorithms;
     let verifier = Arc::new(HodionClientVerifier { auth_policy, algs });
     let resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(make_certified_key(
@@ -285,7 +280,7 @@ pub(crate) fn build_client_tls_config(
     keypair: &Keypair,
     expected_peer: PeerId,
 ) -> Result<ClientConfig, TransportError> {
-    let provider = ring_provider();
+    let provider = aws_lc_provider();
     let algs = provider.signature_verification_algorithms;
     let verifier = Arc::new(HodionServerVerifier {
         expected_peer,
@@ -338,5 +333,40 @@ mod tests {
             decode_ed25519_spki(&wrong_oid),
             Err(TransportError::InvalidPeerPublicKey)
         ));
+    }
+
+    #[test]
+    fn crypto_provider_enables_post_quantum_hybrid_kx() {
+        let provider = aws_lc_provider();
+        assert!(
+            provider
+                .kx_groups
+                .iter()
+                .any(|g| g.name() == rustls::NamedGroup::X25519MLKEM768),
+            "expected X25519MLKEM768 in aws-lc-rs kx_groups: {:?}",
+            provider
+                .kx_groups
+                .iter()
+                .map(|g| g.name())
+                .collect::<Vec<_>>()
+        );
+
+        let kp = match Keypair::generate() {
+            Ok(k) => k,
+            Err(err) => panic!("keygen failed: {err}"),
+        };
+        let server_cfg = match build_server_tls_config(
+            &kp,
+            DynamicAuthPolicy::new(hodion_core::PeerAuthPolicy::AllowAnyAuthenticated),
+        ) {
+            Ok(c) => c,
+            Err(err) => panic!("server tls config failed: {err}"),
+        };
+        let client_cfg = match build_client_tls_config(&kp, kp.peer_id()) {
+            Ok(c) => c,
+            Err(err) => panic!("client tls config failed: {err}"),
+        };
+        assert_eq!(server_cfg.max_early_data_size, 0);
+        assert!(!client_cfg.enable_early_data);
     }
 }
