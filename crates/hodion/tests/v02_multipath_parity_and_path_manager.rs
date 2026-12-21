@@ -412,6 +412,19 @@ async fn autonomous_path_manager_opens_backup_path_and_handles_blackhole_failove
             "expected Suspect or Failed transition for Path 0 before close"
         );
         assert!(saw_p0_closed);
+        if session.state() != SessionState::Active {
+            while let Ok(ev) = events.recv().await {
+                if matches!(
+                    ev,
+                    SessionEvent::StateChanged {
+                        to: SessionState::Active,
+                        ..
+                    }
+                ) {
+                    break;
+                }
+            }
+        }
         assert_eq!(session.state(), SessionState::Active);
 
         // A fresh Interactive stream should succeed over the surviving path (proxy_b).

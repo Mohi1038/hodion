@@ -20,6 +20,7 @@ use crate::multipath::{MultipathSession, WeakMultipathSession};
 use crate::session::WeakSession;
 
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const OPEN_CANDIDATE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct ManagerState {
@@ -232,15 +233,36 @@ async fn reconcile_multipath(
         if session.state().is_terminal() {
             return;
         }
-        match action {
-            PathAction::OpenCandidate {
-                remote_addr,
-                status,
-            } => {
-                if let Err(err) = session
-                    .add_path(remote_addr, None, PathCost::Unknown, to_mp_status(status))
-                    .await
-                {
+        execute_path_action(session, action, config, mgr).await;
+    }
+}
+
+async fn execute_path_action(
+    session: &MultipathSession,
+    action: PathAction,
+    config: &PathManagerConfig,
+    mgr: &mut ManagerState,
+) {
+    match action {
+        PathAction::OpenCandidate {
+            remote_addr,
+            status,
+        } => {
+            if mgr
+                .failed_candidate_until
+                .get(&remote_addr)
+                .is_some_and(|&until| until > Instant::now())
+            {
+                return;
+            }
+            let open_res = tokio::time::timeout(
+                OPEN_CANDIDATE_TIMEOUT,
+                session.add_path(remote_addr, None, PathCost::Unknown, to_mp_status(status)),
+            )
+            .await;
+            match open_res {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
                     tracing::warn!(
                         session_id = %session.id(),
                         %remote_addr,
@@ -252,37 +274,54 @@ async fn reconcile_multipath(
                         Instant::now() + config.candidate_retry_cooldown,
                     );
                 }
-            }
-            PathAction::SetStatus { path_id, status } => {
-                if let Err(err) = session.set_path_status(path_id, to_mp_status(status)) {
-                    tracing::debug!(
+                Err(_) => {
+                    tracing::warn!(
                         session_id = %session.id(),
-                        %path_id,
-                        ?status,
-                        error = %err,
-                        "failed to update multipath path status"
+                        %remote_addr,
+                        timeout = ?OPEN_CANDIDATE_TIMEOUT,
+                        "autonomous path manager timed out opening candidate path"
+                    );
+                    mgr.failed_candidate_until.insert(
+                        remote_addr,
+                        Instant::now() + config.candidate_retry_cooldown,
                     );
                 }
             }
-            PathAction::Ping { path_id } => {
-                send_tracked_probe(session, path_id, mgr);
+        }
+        PathAction::SetStatus { path_id, status } => {
+            if let Err(err) = session.set_path_status(path_id, to_mp_status(status)) {
+                tracing::debug!(
+                    session_id = %session.id(),
+                    %path_id,
+                    ?status,
+                    error = %err,
+                    "failed to update multipath path status"
+                );
             }
-            PathAction::ClosePath { path_id } => {
-                if let Err(err) = session.close_path(path_id) {
-                    tracing::debug!(
-                        session_id = %session.id(),
-                        %path_id,
-                        error = %err,
-                        "failed to close failed multipath path"
-                    );
-                }
-                mgr.last_probed.remove(&path_id);
-                mgr.last_rx_datagrams.remove(&path_id);
-                mgr.pending_probe.remove(&path_id);
-                for survivor in session.path_ids() {
-                    if survivor != path_id {
-                        send_tracked_probe(session, survivor, mgr);
-                    }
+        }
+        PathAction::Ping { path_id } => {
+            send_tracked_probe(session, path_id, mgr);
+        }
+        PathAction::ClosePath { path_id } => {
+            let failed_remote = session.path_remote_addr(path_id);
+            if let Err(err) = session.close_path(path_id) {
+                tracing::debug!(
+                    session_id = %session.id(),
+                    %path_id,
+                    error = %err,
+                    "failed to close failed multipath path"
+                );
+            }
+            if let Some(remote) = failed_remote {
+                mgr.failed_candidate_until
+                    .insert(remote, Instant::now() + config.candidate_retry_cooldown);
+            }
+            mgr.last_probed.remove(&path_id);
+            mgr.last_rx_datagrams.remove(&path_id);
+            mgr.pending_probe.remove(&path_id);
+            for survivor in session.path_ids() {
+                if survivor != path_id {
+                    send_tracked_probe(session, survivor, mgr);
                 }
             }
         }
