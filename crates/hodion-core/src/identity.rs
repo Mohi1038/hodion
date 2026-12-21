@@ -233,6 +233,75 @@ impl PeerAuthPolicy {
     }
 }
 
+/// Thread-safe, hot-reloadable wrapper around [`PeerAuthPolicy`] supporting
+/// live peer allow-list grants, revocations, and policy replacements without
+/// restarting a listening node.
+///
+/// Cloning shares the same underlying policy state. If the internal lock is
+/// poisoned, [`Self::is_allowed`] fails closed (`false`).
+#[derive(Debug, Clone)]
+pub struct DynamicAuthPolicy(std::sync::Arc<std::sync::RwLock<PeerAuthPolicy>>);
+
+impl DynamicAuthPolicy {
+    /// Wraps an initial [`PeerAuthPolicy`].
+    #[must_use]
+    pub fn new(policy: PeerAuthPolicy) -> Self {
+        Self(std::sync::Arc::new(std::sync::RwLock::new(policy)))
+    }
+
+    /// Returns `true` if `peer_id` is currently authorized (fails closed if
+    /// poisoned).
+    #[must_use]
+    pub fn is_allowed(&self, peer_id: &PeerId) -> bool {
+        self.0.read().is_ok_and(|policy| policy.is_allowed(peer_id))
+    }
+
+    /// Atomically replaces the active authorization policy.
+    pub fn replace(&self, policy: PeerAuthPolicy) {
+        if let Ok(mut guard) = self.0.write() {
+            *guard = policy;
+        }
+    }
+
+    /// Adds `peer_id` to an active [`PeerAuthPolicy::AllowList`], returning
+    /// `true` if newly inserted.
+    ///
+    /// Returns `false` if the active policy is
+    /// [`PeerAuthPolicy::AllowAnyAuthenticated`] (use [`Self::replace`] to
+    /// switch to an allow-list explicitly).
+    #[must_use]
+    pub fn allow_peer(&self, peer_id: PeerId) -> bool {
+        self.0.write().is_ok_and(|mut guard| match &mut *guard {
+            PeerAuthPolicy::AllowList(set) => set.insert(peer_id),
+            PeerAuthPolicy::AllowAnyAuthenticated => false,
+        })
+    }
+
+    /// Removes `peer_id` from an active [`PeerAuthPolicy::AllowList`],
+    /// returning `true` if it was present and removed.
+    ///
+    /// Returns `false` if the active policy is
+    /// [`PeerAuthPolicy::AllowAnyAuthenticated`].
+    #[must_use]
+    pub fn revoke_peer(&self, peer_id: &PeerId) -> bool {
+        self.0.write().is_ok_and(|mut guard| match &mut *guard {
+            PeerAuthPolicy::AllowList(set) => set.remove(peer_id),
+            PeerAuthPolicy::AllowAnyAuthenticated => false,
+        })
+    }
+
+    /// Returns a cloned snapshot of the current [`PeerAuthPolicy`].
+    ///
+    /// Falls back to an empty allow-list (fail-closed) if the lock is
+    /// poisoned.
+    #[must_use]
+    pub fn snapshot(&self) -> PeerAuthPolicy {
+        self.0
+            .read()
+            .map_or_else(|_| PeerAuthPolicy::allow_list([]), |guard| guard.clone())
+    }
+}
+
 impl From<[u8; PEER_ID_LEN]> for PeerId {
     fn from(bytes: [u8; PEER_ID_LEN]) -> Self {
         Self::from_bytes(bytes)
@@ -372,5 +441,31 @@ mod tests {
         let restricted = PeerAuthPolicy::allow_list([a]);
         assert!(restricted.is_allowed(&a));
         assert!(!restricted.is_allowed(&b));
+    }
+
+    #[test]
+    fn dynamic_auth_policy_supports_live_grant_revoke_and_replace() {
+        let a = PeerId::from_bytes([1_u8; 32]);
+        let b = PeerId::from_bytes([2_u8; 32]);
+
+        let policy = DynamicAuthPolicy::new(PeerAuthPolicy::allow_list([]));
+        let shared = policy.clone();
+        assert!(!shared.is_allowed(&a));
+
+        assert!(policy.allow_peer(a));
+        assert!(!policy.allow_peer(a));
+        assert!(shared.is_allowed(&a));
+        assert!(!shared.is_allowed(&b));
+
+        assert!(policy.revoke_peer(&a));
+        assert!(!policy.revoke_peer(&a));
+        assert!(!shared.is_allowed(&a));
+
+        policy.replace(PeerAuthPolicy::AllowAnyAuthenticated);
+        assert!(shared.is_allowed(&a));
+        assert!(shared.is_allowed(&b));
+        assert!(!policy.allow_peer(a));
+        assert!(!policy.revoke_peer(&a));
+        assert_eq!(shared.snapshot(), PeerAuthPolicy::AllowAnyAuthenticated);
     }
 }

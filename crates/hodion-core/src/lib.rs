@@ -96,14 +96,19 @@ mod scheduler;
 mod session;
 
 pub use capability::TransportCapabilities;
-pub use dedup::{DEFAULT_DEDUP_WINDOW, RedundantDeduplicator};
+pub use dedup::{
+    DEFAULT_DEDUP_WINDOW, REDUNDANT_FRAME_HEADER_LEN, REDUNDANT_FRAME_MAGIC,
+    REDUNDANT_FRAME_VERSION, RedundantDeduplicator, decode_redundant_frame, encode_redundant_frame,
+};
 pub use discovery::{
     DEFAULT_LAN_DISCOVERY_PORT, DEFAULT_LAN_MULTICAST_ADDR, LAN_BEACON_LEN, LanBeacon,
     LanBeaconError,
 };
 pub use error::InvalidStateTransition;
 pub use failover::{FailoverConfig, FailoverDecision, select_failover_action};
-pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
+pub use identity::{
+    DynamicAuthPolicy, IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError,
+};
 pub use intent::StreamIntent;
 pub use locator::{CandidateEndpoint, EndpointFilterPolicy, EndpointSource, StaticPeerLocator};
 pub use metrics::{
