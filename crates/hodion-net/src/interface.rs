@@ -137,31 +137,37 @@ pub fn discover_interfaces() -> Result<Vec<NetworkInterface>, NetError> {
     let interfaces = grouped
         .into_iter()
         .map(|(name, (index, is_loopback, addrs))| {
-            let mut kind = classify_interface(&name, is_loopback);
-            let mut cost = default_cost(kind);
-            let mut state = InterfaceOperationalState::Up;
+            let base_kind = classify_interface(&name, is_loopback);
+            let base_cost = default_cost(base_kind);
+            let base_state = InterfaceOperationalState::Up;
 
             #[cfg(target_os = "macos")]
-            if kind != InterfaceKind::Loopback {
+            let (kind, cost, state) = if base_kind == InterfaceKind::Loopback {
+                (base_kind, base_cost, base_state)
+            } else {
                 let port_info = macos_ports.get(&name).copied();
                 let ifcfg_info = macos_ifconfig.get(&name).copied();
-                if let Some(port) = port_info
-                    && port.kind != InterfaceKind::Other
-                {
-                    kind = port.kind;
-                }
+                let kind = port_info
+                    .filter(|p| p.kind != InterfaceKind::Other)
+                    .map_or(base_kind, |p| p.kind);
                 let is_metered = kind == InterfaceKind::Cellular
                     || port_info.is_some_and(|p| p.likely_metered)
                     || ifcfg_info.is_some_and(|i| i.expensive || i.constrained);
-                cost = if is_metered {
+                let cost = if is_metered {
                     InterfaceCost::Metered
                 } else {
                     default_cost(kind)
                 };
-                if ifcfg_info.and_then(|i| i.active) == Some(false) {
-                    state = InterfaceOperationalState::Down;
-                }
-            }
+                let state = if ifcfg_info.and_then(|i| i.active) == Some(false) {
+                    InterfaceOperationalState::Down
+                } else {
+                    base_state
+                };
+                (kind, cost, state)
+            };
+
+            #[cfg(not(target_os = "macos"))]
+            let (kind, cost, state) = (base_kind, base_cost, base_state);
 
             NetworkInterface {
                 name,
