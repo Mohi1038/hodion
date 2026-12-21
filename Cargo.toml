@@ -8,10 +8,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["networking", "quic", "multipath", "p2p", "transport"]
+categories = ["network-programming", "asynchronous"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -40,6 +43,6 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = "1"
-hodion-core = { path = "crates/hodion-core" }
-hodion-net = { path = "crates/hodion-net" }
-hodion-transport = { path = "crates/hodion-transport" }
+hodion-core = { version = "0.1.0", path = "crates/hodion-core" }
+hodion-net = { version = "0.1.0", path = "crates/hodion-net" }
+hodion-transport = { version = "0.1.0", path = "crates/hodion-transport" }

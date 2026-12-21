@@ -110,16 +110,18 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 6 — Developer-Ready Release *(Next)*
+## Phase 6 — Developer-Ready Release *(Completed — `v0.1.0` Developer Preview)*
 
 **Deliverables:**
-- Stabilized `v0.x` public Rust API surface and SemVer policy.
-- Complete rustdoc guides, migration/interop notes, and runnable examples (`examples/`).
-- Configuration schema, key-rotation/storage guidance, and security reporting policy (`SECURITY.md`).
-- Release tagging and crates.io publication readiness.
+- Stabilized `v0.1.0` public Rust API surface and SemVer policy (`docs/COMPATIBILITY.md`).
+- Validated `NodeConfig`, `HODION_*` env overrides, `from_config` builders, and Unix `0o600` keypair persistence.
+- Runnable rustdoc examples across all 4 crates and integration guide (`docs/DEVELOPER_GUIDE.md`).
+- `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and `.github/workflows/ci.yml` (Linux/macOS + MSRV `1.89`).
+- Complete crate metadata (`readme`, `keywords`, `categories`) and `0.1.0` version bump.
 
 **Exit Criteria:**
-- Independent developer can integrate HODION solely from documentation and examples.
+- *Verified:* Independent developer can integrate HODION from documentation, doc-tests, and examples; all offline checks pass on macOS `aarch64`.
+- *Pre-`1.0` gates remaining (not claimed `Production-ready`):* Physical multi-NIC roaming hardware validation, executing `scripts/netns_lab.sh` on Linux/CI, continuous `cargo-fuzz` runs, and an independent third-party cryptographic audit.
 
 ---
 

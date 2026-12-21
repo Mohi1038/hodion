@@ -4,8 +4,8 @@
 
 Modern devices routinely carry multiple IP-capable interfaces (Ethernet, Wi-Fi, 4G/5G cellular, USB tethering), yet most applications remain tied to a single OS default route and a transient IP/port 4-tuple. When links degrade or switch, applications absorb the failure. HODION aims to provide the missing **multi-interface control plane and intent-driven multipath session layer** above standardized encrypted transports (QUIC and Multipath QUIC).
 
-> **Project status:** Phase 5 — Performance, Reliability Benchmarks & Hardening.
-> Core control-plane microbenchmarks, reproducible `quinn` vs. `noq` workload benchmarks ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)), deterministic fuzz-style/stress hardening tests (including a fixed `Duration` overflow in `schedule_bulk`), and a Linux `netns`/`tc netem` lab script ([scripts/netns_lab.sh](scripts/netns_lab.sh)) are implemented and verified. API stabilization and v0.x release prep remain for Phase 6. See [ROADMAP.md](ROADMAP.md).
+> **Project status:** `v0.1.0` — Developer Preview (Phases 0–6 complete; **not yet `Production-ready`**).
+> All 4 workspace crates carry validated configuration (`NodeConfig`), owner-only keypair persistence (`0o600` on Unix), runnable rustdoc examples, CI workflow, compatibility matrix, and security/contributing docs. Physical multi-NIC roaming hardware validation, executing [scripts/netns_lab.sh](scripts/netns_lab.sh) on Linux/CI, continuous `cargo-fuzz`, and an independent third-party cryptographic audit remain pre-`1.0` gates. See [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -69,6 +69,8 @@ HODION tracks every component with explicit maturity stages:
 | Workload benchmark runner (`bench_suite`) | `hodion/examples/` | Benchmarked | `quinn` vs. `noq` on **simulated** loopback proxies |
 | Adversarial fuzz-style & stress hardening (`phase5_hardening`) | `hodion/tests/` | Tested | 10k-step FSM/hex fuzz, 5k scheduler fuzz, 100k dedup, handshake flood |
 | Linux `netns` + `tc netem` lab script | `scripts/netns_lab.sh` | Implemented | Dual-veth lab script (`bash -n` verified; requires Linux/root to run) |
+| Validated `NodeConfig`, `HODION_*` env loader & `0o600` keypair persistence | `hodion` | Tested | `NodeBuilder::from_config`, `MultipathNodeBuilder::from_config`, zeroized buffers |
+| Developer guide, compatibility matrix, security/contributing/changelog & CI | `docs/`, `.github/` | Implemented | SemVer `0.1.x` developer preview; no external security audit yet |
 
 ---
 
@@ -124,7 +126,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 - [RESEARCH.md](RESEARCH.md) — Prior art analysis (QUIC, Multipath QUIC, MPTCP, Iroh/`noq`, WireGuard, libp2p, WebRTC, scheduling literature) and why HODION focuses on the multi-interface control plane.
 - [ROADMAP.md](ROADMAP.md) — Incremental phases (0–6), measurable exit criteria, `noq` vs `tquic` evaluation spike, and testing methodology.
 - [THREAT_MODEL.md](THREAT_MODEL.md) — Security model covering peer impersonation, hijacking, replay, DoS/amplification, malicious peers, resource exhaustion, malformed packets, unauthorized path changes, and key compromise.
+- [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) — Integration guide covering `Node` vs. `MultipathNode`, identity/persistence, interface binding, `StreamIntent`, recovery tiers, config/env, and `tracing`.
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — MSRV, Edition 2024, SemVer `0.1.x`, wire/TLS protocol details, and honest platform matrix.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — Real Phase 5 control-plane microbenchmarks and simulated `quinn` vs. `noq` workload measurements with honest caveats.
+- [SECURITY.md](SECURITY.md) — Reporting policy, supported versions, cryptographic summary, and audit status.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Engineering standards, testing tiers, required checks, and commit hygiene.
+- [CHANGELOG.md](CHANGELOG.md) — Keep a Changelog record for `v0.1.0`.
 - [docs/adr/](docs/adr/) — Recorded architectural decisions and trade-offs.
 
 ---
