@@ -19,6 +19,7 @@
 
 mod error;
 mod quic;
+pub mod sim;
 
 use hodion_core::TransportCapabilities;
 
