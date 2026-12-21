@@ -1,6 +1,6 @@
 //! Public error types for the `hodion` crate.
 
-use hodion_core::{IdentityError, InvalidStateTransition, PeerId, SessionState};
+use hodion_core::{IdentityError, InvalidStateTransition, PeerId, SessionState, StreamIntent};
 use hodion_net::NetError;
 use hodion_transport::TransportError;
 use thiserror::Error;
@@ -37,4 +37,10 @@ pub enum HodionError {
         /// Number of dial attempts performed.
         attempts: u32,
     },
+    /// Scheduler deferred a stream because no policy-compliant path exists.
+    #[error("no policy-compliant path available for stream intent {0:?}")]
+    NoPermittedPathForIntent(StreamIntent),
+    /// Incoming redundant message frame was truncated or malformed.
+    #[error("malformed redundant message frame")]
+    InvalidRedundantFrame,
 }
