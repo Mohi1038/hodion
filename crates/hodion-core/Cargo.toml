@@ -14,3 +14,7 @@ ed25519-dalek.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+
+[[bench]]
+name = "core_control_plane"
+harness = false
