@@ -22,6 +22,7 @@ mod capability;
 mod error;
 mod identity;
 mod intent;
+mod locator;
 mod metrics;
 mod path;
 mod probe;
@@ -31,6 +32,7 @@ pub use capability::TransportCapabilities;
 pub use error::InvalidStateTransition;
 pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
 pub use intent::StreamIntent;
+pub use locator::{CandidateEndpoint, EndpointFilterPolicy, EndpointSource, StaticPeerLocator};
 pub use metrics::{
     EstimatedPathMetrics, ObservedPathMetrics, PathHealthConfig, evaluate_path_health,
 };
