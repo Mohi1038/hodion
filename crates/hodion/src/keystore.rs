@@ -141,25 +141,44 @@ impl KeyStore for MacosKeychainStore {
 
     #[cfg(target_os = "macos")]
     fn save(&self, keypair: &Keypair) -> Result<(), ConfigError> {
+        use std::io::Write;
+        use std::process::Stdio;
         use zeroize::Zeroize;
 
         let mut seed = keypair.to_secret_bytes();
         let mut hex = encode_seed_hex(&seed);
         seed.zeroize();
 
-        let output = std::process::Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-s",
-                &self.service,
-                "-a",
-                &self.account,
-                "-w",
-                &hex,
-            ])
-            .output()?;
+        let cmd_res = format_keychain_add_command(&self.service, &self.account, &hex);
         hex.zeroize();
+        let mut cmd_line = cmd_res?;
+
+        let spawn_res = std::process::Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawn_res {
+            Ok(child) => child,
+            Err(err) => {
+                cmd_line.zeroize();
+                return Err(err.into());
+            }
+        };
+
+        let write_res = child.stdin.take().map_or_else(
+            || Err(std::io::Error::other("missing stdin pipe for security -i")),
+            |mut stdin| {
+                let res = stdin.write_all(cmd_line.as_bytes());
+                let flush = stdin.flush();
+                res.and(flush)
+            },
+        );
+        cmd_line.zeroize();
+        write_res?;
+
+        let output = child.wait_with_output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(ConfigError::KeyStore(stderr.trim().to_owned()));
@@ -205,6 +224,37 @@ impl KeyStore for MacosKeychainStore {
             "macOS Keychain is only supported on macOS".to_owned(),
         ))
     }
+}
+
+/// Formats an `add-generic-password` command line for `/usr/bin/security -i`
+/// stdin so the secret never appears in process `argv`.
+///
+/// Rejects empty identifiers or characters that could alter `security -i`
+/// quoting or inject a second command line.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn format_keychain_add_command(
+    service: &str,
+    account: &str,
+    hex_secret: &str,
+) -> Result<String, ConfigError> {
+    for (label, value) in [("service", service), ("account", account)] {
+        if value.is_empty() {
+            return Err(ConfigError::KeyStore(format!(
+                "keychain {label} must not be empty"
+            )));
+        }
+        if value
+            .chars()
+            .any(|c| matches!(c, '\0' | '\n' | '\r' | '"' | '\'' | '\\'))
+        {
+            return Err(ConfigError::KeyStore(format!(
+                "keychain {label} contains disallowed control or quote character"
+            )));
+        }
+    }
+    Ok(format!(
+        "add-generic-password -U -s \"{service}\" -a \"{account}\" -w \"{hex_secret}\"\n"
+    ))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -280,5 +330,35 @@ mod tests {
         assert!(store.delete().is_ok());
         assert!(matches!(store.load(), Ok(None)));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_keychain_add_command_validates_and_quotes_safely() {
+        let secret = "aa".repeat(32);
+        let cmd = format_keychain_add_command("hodion.node", "default", &secret)
+            .unwrap_or_else(|e| panic!("valid command rejected: {e}"));
+        assert_eq!(
+            cmd,
+            format!("add-generic-password -U -s \"hodion.node\" -a \"default\" -w \"{secret}\"\n")
+        );
+
+        for bad in [
+            "",
+            "bad\nline",
+            "bad\rline",
+            "bad\0nul",
+            "bad\"quote",
+            "bad'quote",
+            "bad\\slash",
+        ] {
+            assert!(
+                format_keychain_add_command(bad, "acct", &secret).is_err(),
+                "expected service rejection for {bad:?}"
+            );
+            assert!(
+                format_keychain_add_command("svc", bad, &secret).is_err(),
+                "expected account rejection for {bad:?}"
+            );
+        }
     }
 }
