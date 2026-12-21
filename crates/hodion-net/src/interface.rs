@@ -129,18 +129,47 @@ pub fn discover_interfaces() -> Result<Vec<NetworkInterface>, NetError> {
         entry.2.insert(ip);
     }
 
+    #[cfg(target_os = "macos")]
+    let macos_ports = crate::macos::query_macos_hardware_ports();
+    #[cfg(target_os = "macos")]
+    let macos_ifconfig = crate::macos::query_macos_ifconfig();
+
     let interfaces = grouped
         .into_iter()
         .map(|(name, (index, is_loopback, addrs))| {
-            let kind = classify_interface(&name, is_loopback);
-            let cost = default_cost(kind);
+            let mut kind = classify_interface(&name, is_loopback);
+            let mut cost = default_cost(kind);
+            let mut state = InterfaceOperationalState::Up;
+
+            #[cfg(target_os = "macos")]
+            if kind != InterfaceKind::Loopback {
+                let port_info = macos_ports.get(&name).copied();
+                let ifcfg_info = macos_ifconfig.get(&name).copied();
+                if let Some(port) = port_info
+                    && port.kind != InterfaceKind::Other
+                {
+                    kind = port.kind;
+                }
+                let is_metered = kind == InterfaceKind::Cellular
+                    || port_info.is_some_and(|p| p.likely_metered)
+                    || ifcfg_info.is_some_and(|i| i.expensive || i.constrained);
+                cost = if is_metered {
+                    InterfaceCost::Metered
+                } else {
+                    default_cost(kind)
+                };
+                if ifcfg_info.and_then(|i| i.active) == Some(false) {
+                    state = InterfaceOperationalState::Down;
+                }
+            }
+
             NetworkInterface {
                 name,
                 index,
                 addrs: addrs.into_iter().collect(),
                 kind,
                 cost,
-                state: InterfaceOperationalState::Up,
+                state,
             }
         })
         .collect();

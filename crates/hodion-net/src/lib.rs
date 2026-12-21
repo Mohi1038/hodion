@@ -26,6 +26,8 @@
 
 mod error;
 mod interface;
+mod macos;
+mod multicast;
 mod socket;
 mod watcher;
 
@@ -34,5 +36,6 @@ pub use interface::{
     InterfaceCost, InterfaceEvent, InterfaceKind, InterfaceOperationalState, NetworkInterface,
     diff_snapshots, discover_interfaces,
 };
+pub use multicast::bind_lan_multicast_socket;
 pub use socket::bind_udp_to_interface;
 pub use watcher::InterfaceWatcher;

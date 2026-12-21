@@ -24,4 +24,7 @@ pub enum NetError {
     /// Per-interface binding is not implemented for the current OS target.
     #[error("per-interface UDP binding is unsupported on platform '{0}'")]
     UnsupportedPlatform(&'static str),
+    /// Failed to configure or bind a LAN discovery multicast UDP socket.
+    #[error("multicast socket error: {0}")]
+    Multicast(#[source] std::io::Error),
 }
