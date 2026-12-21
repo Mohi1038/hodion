@@ -55,6 +55,7 @@ mod error;
 mod locator;
 mod multipath;
 mod node;
+mod path_manager;
 mod session;
 mod stream;
 
@@ -65,12 +66,14 @@ pub use error::HodionError;
 pub use hodion_core::{
     CandidateEndpoint, CloseReason, DEFAULT_DEDUP_WINDOW, DEFAULT_MAX_PATHS_PER_SESSION,
     EndpointFilterPolicy, EndpointSource, EstimatedPathMetrics, FailoverConfig, FailoverDecision,
-    IdentityError, IntentSchedulerConfig, InvalidStateTransition, Keypair, MultipathScheduler,
-    ObservedPathMetrics, PathCost, PathDirective, PathEndpoint, PathHealthConfig, PathId,
-    PathRecord, PathRegistry, PathRegistryError, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
+    IdentityError, IntentSchedulerConfig, InvalidStateTransition, Keypair, ManagedPathInfo,
+    MultipathScheduler, MultipathStatusHint, ObservedPathMetrics, PathAction, PathCost,
+    PathDirective, PathEndpoint, PathHealthConfig, PathId, PathManagerConfig, PathRecord,
+    PathRegistry, PathRegistryError, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
     PeerIdParseError, ProbeBudget, ProbePolicy, RecoveryPolicy, RedundantDeduplicator,
     SchedulerPolicy, SessionEvent, SessionId, SessionState, StaticPeerLocator, StreamIntent,
-    TransportCapabilities, evaluate_path_health, next_probe_delay, select_failover_action,
+    TransportCapabilities, evaluate_path_health, next_probe_delay, plan_multipath_actions,
+    select_failover_action,
 };
 pub use hodion_net::{
     InterfaceCost, InterfaceEvent, InterfaceKind, InterfaceOperationalState, InterfaceWatcher,

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use hodion_core::{
     CloseReason, EndpointFilterPolicy, ObservedPathMetrics, PathEndpoint, PathHealthConfig, PathId,
-    PathRecord, PathRegistry, PathState, PeerId, RecoveryPolicy, SessionEvent, SessionId,
-    SessionState, StreamIntent, TransportCapabilities,
+    PathManagerConfig, PathRecord, PathRegistry, PathState, PeerId, RecoveryPolicy, SessionEvent,
+    SessionId, SessionState, StreamIntent, TransportCapabilities,
 };
 use hodion_transport::{QuicConnection, QuicEndpoint};
 use tokio::sync::{OnceCell, broadcast, watch};
@@ -17,6 +17,7 @@ use tokio::task::AbortHandle;
 
 use crate::error::HodionError;
 use crate::locator::PeerLocator;
+use crate::path_manager::spawn_session_health_monitor;
 use crate::stream::BidiStream;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
@@ -53,11 +54,17 @@ struct SessionInner {
     events: broadcast::Sender<SessionEvent>,
     close_reason: OnceCell<CloseReason>,
     watcher_abort: Mutex<Option<AbortHandle>>,
+    monitor_abort: Mutex<Option<AbortHandle>>,
 }
 
 impl Drop for SessionInner {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.watcher_abort.lock()
+            && let Some(abort) = guard.take()
+        {
+            abort.abort();
+        }
+        if let Ok(mut guard) = self.monitor_abort.lock()
             && let Some(abort) = guard.take()
         {
             abort.abort();
@@ -112,6 +119,7 @@ impl Session {
             events: events_tx,
             close_reason: OnceCell::new(),
             watcher_abort: Mutex::new(None),
+            monitor_abort: Mutex::new(None),
         });
 
         spawn_watcher(&inner, conn, recovery);
@@ -228,6 +236,12 @@ impl Session {
             .ok()
             .flatten()?;
 
+        let _ = self.inner.events.send(SessionEvent::PathStateChanged {
+            path_id: active_id,
+            from: transition.0,
+            to: transition.1,
+        });
+
         match transition.1 {
             PathState::Degraded | PathState::Suspect => {
                 self.inner.transition_state(SessionState::Degraded);
@@ -239,6 +253,26 @@ impl Session {
         }
 
         Some(transition)
+    }
+
+    /// Attaches (or replaces) a background health-monitoring task that
+    /// periodically runs [`Self::evaluate_health`] and emits
+    /// [`SessionEvent::PathStateChanged`] / [`SessionEvent::StateChanged`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::SessionClosed`] if the session is already closed.
+    pub fn enable_health_monitor(&self, config: PathManagerConfig) -> Result<(), HodionError> {
+        if self.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        let abort = spawn_session_health_monitor(self.clone(), config);
+        if let Ok(mut guard) = self.inner.monitor_abort.lock()
+            && let Some(prev) = guard.replace(abort)
+        {
+            prev.abort();
+        }
+        Ok(())
     }
 
     /// Subscribes to lifecycle events emitted by this session.
@@ -460,6 +494,11 @@ impl SessionInner {
     }
 
     fn mark_closed(&self, reason: CloseReason) {
+        if let Ok(mut guard) = self.monitor_abort.lock()
+            && let Some(abort) = guard.take()
+        {
+            abort.abort();
+        }
         let _ = self.close_reason.set(reason.clone());
 
         let mut transitioned = None;

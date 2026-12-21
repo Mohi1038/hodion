@@ -7,7 +7,9 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::Path;
 use std::time::Duration;
 
-use hodion_core::{EndpointFilterPolicy, Keypair, RecoveryPolicy, SchedulerPolicy};
+use hodion_core::{
+    EndpointFilterPolicy, Keypair, PathManagerConfig, RecoveryPolicy, SchedulerPolicy,
+};
 use hodion_transport::{MultipathConfig, QuicConfig};
 use thiserror::Error;
 use zeroize::Zeroize;
@@ -56,6 +58,8 @@ pub struct NodeConfig {
     pub recovery: RecoveryPolicy,
     /// Policy filtering untrusted candidate peer endpoints before dialing.
     pub endpoint_filter: EndpointFilterPolicy,
+    /// Autonomous path-manager and background health-monitoring settings.
+    pub path_manager: PathManagerConfig,
 }
 
 impl Default for NodeConfig {
@@ -67,6 +71,7 @@ impl Default for NodeConfig {
             scheduler: SchedulerPolicy::default(),
             recovery: RecoveryPolicy::default(),
             endpoint_filter: EndpointFilterPolicy::default(),
+            path_manager: PathManagerConfig::default(),
         }
     }
 }
@@ -127,6 +132,24 @@ impl NodeConfig {
         if self.endpoint_filter.max_candidates_per_peer < 1 {
             return Err(ConfigError::InvalidValue {
                 key: "endpoint_filter.max_candidates_per_peer",
+                detail: "must be at least 1".to_owned(),
+            });
+        }
+        if self.path_manager.health_poll_interval.is_zero() {
+            return Err(ConfigError::InvalidValue {
+                key: "path_manager.health_poll_interval",
+                detail: "must be greater than zero".to_owned(),
+            });
+        }
+        if self.path_manager.interface_poll_interval.is_zero() {
+            return Err(ConfigError::InvalidValue {
+                key: "path_manager.interface_poll_interval",
+                detail: "must be greater than zero".to_owned(),
+            });
+        }
+        if self.path_manager.max_managed_paths < 1 {
+            return Err(ConfigError::InvalidValue {
+                key: "path_manager.max_managed_paths",
                 detail: "must be at least 1".to_owned(),
             });
         }
@@ -405,12 +428,42 @@ mod tests {
             })
         ));
 
-        let mut bad = cfg;
+        let mut bad = cfg.clone();
         bad.endpoint_filter.max_candidates_per_peer = 0;
         assert!(matches!(
             bad.validate(),
             Err(ConfigError::InvalidValue {
                 key: "endpoint_filter.max_candidates_per_peer",
+                ..
+            })
+        ));
+
+        let mut bad = cfg.clone();
+        bad.path_manager.health_poll_interval = Duration::ZERO;
+        assert!(matches!(
+            bad.validate(),
+            Err(ConfigError::InvalidValue {
+                key: "path_manager.health_poll_interval",
+                ..
+            })
+        ));
+
+        let mut bad = cfg.clone();
+        bad.path_manager.interface_poll_interval = Duration::ZERO;
+        assert!(matches!(
+            bad.validate(),
+            Err(ConfigError::InvalidValue {
+                key: "path_manager.interface_poll_interval",
+                ..
+            })
+        ));
+
+        let mut bad = cfg;
+        bad.path_manager.max_managed_paths = 0;
+        assert!(matches!(
+            bad.validate(),
+            Err(ConfigError::InvalidValue {
+                key: "path_manager.max_managed_paths",
                 ..
             })
         ));

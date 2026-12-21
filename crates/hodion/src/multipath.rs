@@ -10,9 +10,9 @@ use std::time::Instant;
 use bytes::Bytes;
 use hodion_core::{
     CloseReason, EndpointFilterPolicy, EstimatedPathMetrics, Keypair, MultipathScheduler, PathCost,
-    PathDirective, PathHealthConfig, PathId, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
-    RecoveryPolicy, RedundantDeduplicator, SchedulerPolicy, SessionEvent, SessionId, SessionState,
-    StreamIntent, TransportCapabilities, evaluate_path_health,
+    PathDirective, PathHealthConfig, PathId, PathManagerConfig, PathSnapshot, PathState,
+    PeerAuthPolicy, PeerId, RecoveryPolicy, RedundantDeduplicator, SchedulerPolicy, SessionEvent,
+    SessionId, SessionState, StreamIntent, TransportCapabilities, evaluate_path_health,
 };
 use hodion_net::{NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{
@@ -25,6 +25,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use crate::config::NodeConfig;
 use crate::error::HodionError;
 use crate::locator::PeerLocator;
+use crate::path_manager::spawn_multipath_path_manager;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const REDUNDANT_HEADER_LEN: usize = 8;
@@ -330,6 +331,29 @@ impl MultipathNode {
         }
 
         Err(HodionError::NoReachableEndpoints(peer_id))
+    }
+
+    /// Connects via `locator` and `filter`, attaching both automatic Tier 2
+    /// outage recovery and an autonomous background path manager driven by
+    /// `path_manager`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError`] if initial connection or path-manager setup
+    /// fails.
+    pub async fn connect_managed(
+        &self,
+        peer_id: PeerId,
+        locator: Arc<dyn PeerLocator>,
+        filter: EndpointFilterPolicy,
+        recovery: RecoveryPolicy,
+        path_manager: PathManagerConfig,
+    ) -> Result<MultipathSession, HodionError> {
+        let session = self
+            .connect_peer_with_recovery(peer_id, Arc::clone(&locator), filter, recovery)
+            .await?;
+        session.enable_path_manager(locator, filter, path_manager)?;
+        Ok(session)
     }
 
     /// Rebinds this node's endpoint to a new UDP socket.
@@ -863,6 +887,56 @@ impl MultipathSession {
         }
 
         snapshots
+    }
+
+    /// Attaches (or replaces) the autonomous background path manager task for
+    /// this session.
+    ///
+    /// The manager stops automatically when the session closes or is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::SessionClosed`] if the session is already closed.
+    pub fn enable_path_manager(
+        &self,
+        locator: Arc<dyn PeerLocator>,
+        filter: EndpointFilterPolicy,
+        config: PathManagerConfig,
+    ) -> Result<(), HodionError> {
+        if self.state().is_terminal() {
+            return Err(HodionError::SessionClosed);
+        }
+        self.set_health_config(config.health.clone());
+        let abort = spawn_multipath_path_manager(self.clone(), locator, filter, config);
+        self.replace_path_manager(abort);
+        Ok(())
+    }
+
+    pub(crate) fn path_advertised_status(&self, path_id: PathId) -> MultipathPathStatus {
+        self.inner
+            .path_statuses
+            .read()
+            .ok()
+            .and_then(|g| g.get(&path_id).copied())
+            .unwrap_or(MultipathPathStatus::Available)
+    }
+
+    pub(crate) fn state_receiver(&self) -> watch::Receiver<SessionState> {
+        self.inner.state.subscribe()
+    }
+
+    pub(crate) fn set_health_config(&self, config: PathHealthConfig) {
+        if let Ok(mut guard) = self.inner.health_config.write() {
+            *guard = config;
+        }
+    }
+
+    pub(crate) fn replace_path_manager(&self, abort: AbortHandle) {
+        if let Ok(mut guard) = self.inner.path_manager_abort.lock()
+            && let Some(prev) = guard.replace(abort)
+        {
+            prev.abort();
+        }
     }
 
     pub(crate) fn record_path_migration(
