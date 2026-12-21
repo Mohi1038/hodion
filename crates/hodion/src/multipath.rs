@@ -468,6 +468,17 @@ pub struct MultipathSession {
     inner: Arc<MultipathSessionInner>,
 }
 
+/// Non-owning handle used by background tasks so dropping the last public
+/// [`MultipathSession`] aborts them instead of creating an `Arc` cycle.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakMultipathSession(Weak<MultipathSessionInner>);
+
+impl WeakMultipathSession {
+    pub(crate) fn upgrade(&self) -> Option<MultipathSession> {
+        self.0.upgrade().map(|inner| MultipathSession { inner })
+    }
+}
+
 #[derive(Debug)]
 struct MultipathSessionInner {
     id: SessionId,
@@ -907,9 +918,15 @@ impl MultipathSession {
             return Err(HodionError::SessionClosed);
         }
         self.set_health_config(config.health.clone());
-        let abort = spawn_multipath_path_manager(self.clone(), locator, filter, config);
+        let state_rx = self.state_receiver();
+        let abort =
+            spawn_multipath_path_manager(self.downgrade(), state_rx, locator, filter, config);
         self.replace_path_manager(abort);
         Ok(())
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakMultipathSession {
+        WeakMultipathSession(Arc::downgrade(&self.inner))
     }
 
     pub(crate) fn path_advertised_status(&self, path_id: PathId) -> MultipathPathStatus {

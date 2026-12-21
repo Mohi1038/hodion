@@ -42,6 +42,17 @@ pub struct Session {
     inner: Arc<SessionInner>,
 }
 
+/// Non-owning handle used by background tasks so dropping the last public
+/// [`Session`] aborts them instead of creating an `Arc` cycle.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakSession(Weak<SessionInner>);
+
+impl WeakSession {
+    pub(crate) fn upgrade(&self) -> Option<Session> {
+        self.0.upgrade().map(|inner| Session { inner })
+    }
+}
+
 #[derive(Debug)]
 struct SessionInner {
     id: SessionId,
@@ -266,13 +277,17 @@ impl Session {
         if self.state().is_terminal() {
             return Err(HodionError::SessionClosed);
         }
-        let abort = spawn_session_health_monitor(self.clone(), config);
+        let abort = spawn_session_health_monitor(self.downgrade(), config);
         if let Ok(mut guard) = self.inner.monitor_abort.lock()
             && let Some(prev) = guard.replace(abort)
         {
             prev.abort();
         }
         Ok(())
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakSession {
+        WeakSession(Arc::downgrade(&self.inner))
     }
 
     /// Subscribes to lifecycle events emitted by this session.

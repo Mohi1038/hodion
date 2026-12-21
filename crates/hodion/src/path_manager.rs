@@ -12,21 +12,22 @@ use hodion_core::{
 };
 use hodion_net::{InterfaceEvent, InterfaceWatcher};
 use hodion_transport::MultipathPathStatus;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 
 use crate::locator::PeerLocator;
-use crate::multipath::MultipathSession;
-use crate::session::Session;
+use crate::multipath::{MultipathSession, WeakMultipathSession};
+use crate::session::WeakSession;
 
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Spawns the autonomous path manager task for a [`MultipathSession`].
 ///
-/// The returned [`AbortHandle`] is stored on the session and aborted when the
-/// session closes or drops.
+/// Holds only a [`WeakMultipathSession`] so dropping all caller handles frees
+/// the session and exits this task immediately.
 pub(crate) fn spawn_multipath_path_manager(
-    session: MultipathSession,
+    weak_session: WeakMultipathSession,
+    mut state_rx: watch::Receiver<SessionState>,
     locator: Arc<dyn PeerLocator>,
     filter: EndpointFilterPolicy,
     config: PathManagerConfig,
@@ -35,8 +36,9 @@ pub(crate) fn spawn_multipath_path_manager(
         let watcher = match InterfaceWatcher::start(config.interface_poll_interval) {
             Ok(w) => Some(w),
             Err(err) => {
+                let session_id = weak_session.upgrade().map(|s| s.id());
                 tracing::warn!(
-                    session_id = %session.id(),
+                    ?session_id,
                     error = %err,
                     "interface watcher unavailable; running timer-only path manager"
                 );
@@ -44,7 +46,6 @@ pub(crate) fn spawn_multipath_path_manager(
             }
         };
         let mut iface_rx = watcher.as_ref().map(InterfaceWatcher::subscribe);
-        let mut state_rx = session.state_receiver();
         let mut ticker = tokio::time::interval(config.health_poll_interval.max(MIN_POLL_INTERVAL));
         ticker.tick().await;
 
@@ -59,6 +60,9 @@ pub(crate) fn spawn_multipath_path_manager(
                     if let Some(event) = iface_event {
                         match event {
                             InterfaceEvent::Removed { .. } => {
+                                let Some(session) = weak_session.upgrade() else {
+                                    break;
+                                };
                                 // Accelerate failure detection on active paths after link removal.
                                 for snap in session.path_snapshots() {
                                     let _ = session.ping_path(snap.id);
@@ -78,6 +82,9 @@ pub(crate) fn spawn_multipath_path_manager(
                 }
             }
 
+            let Some(session) = weak_session.upgrade() else {
+                break;
+            };
             let state = session.state();
             if state.is_terminal() {
                 break;
@@ -103,9 +110,10 @@ pub(crate) fn spawn_multipath_path_manager(
     task.abort_handle()
 }
 
-/// Spawns a background health-monitoring loop for a single-path [`Session`].
+/// Spawns a background health-monitoring loop for a single-path
+/// [`crate::Session`], holding only a [`WeakSession`].
 pub(crate) fn spawn_session_health_monitor(
-    session: Session,
+    weak_session: WeakSession,
     config: PathManagerConfig,
 ) -> AbortHandle {
     let started = Instant::now();
@@ -114,6 +122,9 @@ pub(crate) fn spawn_session_health_monitor(
         ticker.tick().await;
         loop {
             ticker.tick().await;
+            let Some(session) = weak_session.upgrade() else {
+                break;
+            };
             if session.state().is_terminal() {
                 break;
             }
