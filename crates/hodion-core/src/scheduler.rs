@@ -211,7 +211,8 @@ fn schedule_bulk(paths: &[PathSnapshot], cfg: &IntentSchedulerConfig) -> PathDir
     let Some(fastest_rtt) = fastest.observed.srtt.filter(|r| !r.is_zero()) else {
         return PathDirective::Pin(fastest.id);
     };
-    let max_allowed_rtt = Duration::from_secs_f64(fastest_rtt.as_secs_f64() * ratio);
+    let scaled_secs = fastest_rtt.as_secs_f64() * ratio;
+    let max_allowed_rtt = Duration::try_from_secs_f64(scaled_secs).unwrap_or(Duration::MAX);
 
     let compatible: Vec<PathId> = active
         .into_iter()
