@@ -20,6 +20,7 @@
 
 mod capability;
 mod error;
+mod failover;
 mod identity;
 mod intent;
 mod locator;
@@ -31,6 +32,7 @@ mod session;
 
 pub use capability::TransportCapabilities;
 pub use error::InvalidStateTransition;
+pub use failover::{FailoverConfig, FailoverDecision, select_failover_action};
 pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
 pub use intent::StreamIntent;
 pub use locator::{CandidateEndpoint, EndpointFilterPolicy, EndpointSource, StaticPeerLocator};
