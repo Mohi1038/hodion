@@ -58,10 +58,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install iproute2 and iputils-ping
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iproute2 iputils-ping
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 iputils-ping
+          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
 
       - name: Run end-to-end Linux netns validation
-        run: sudo ./scripts/run_netns_validation.sh
+        run: sudo -E env "PATH=$PATH" ./scripts/run_netns_validation.sh
 
   msrv:
     name: MSRV (Rust 1.89)
