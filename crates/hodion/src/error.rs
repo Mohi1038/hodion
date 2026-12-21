@@ -1,8 +1,8 @@
 //! Public error types for the `hodion` crate.
 
 use hodion_core::{
-    IdentityError, InvalidStateTransition, LanBeaconError, PeerId, PunchProbeError, SessionState,
-    StreamIntent, StunError,
+    IdentityError, InvalidStateTransition, LanBeaconError, PeerId, PunchProbeError,
+    RelayFrameError, SessionState, StreamIntent, StunError,
 };
 use hodion_net::NetError;
 use hodion_transport::TransportError;
@@ -11,6 +11,7 @@ use thiserror::Error;
 use crate::config::ConfigError;
 
 /// Unified error type returned by HODION runtime operations.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum HodionError {
     /// Configuration validation, environment override, or keyfile error.
@@ -63,4 +64,7 @@ pub enum HodionError {
     /// STUN discovery or UDP hole punching timed out.
     #[error("NAT traversal operation timed out: {0}")]
     NatTimeout(&'static str),
+    /// Opaque UDP relay frame encoding or decoding error.
+    #[error(transparent)]
+    Relay(#[from] RelayFrameError),
 }

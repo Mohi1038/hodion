@@ -4,7 +4,8 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 
 use hodion_core::{
-    EndpointFilterPolicy, Keypair, PeerAuthPolicy, PeerId, RecoveryPolicy, SessionId, SessionState,
+    DynamicAuthPolicy, EndpointFilterPolicy, Keypair, PeerAuthPolicy, PeerId, RecoveryPolicy,
+    SessionId, SessionState,
 };
 use hodion_net::{NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{QuicConfig, QuicEndpoint};
@@ -167,6 +168,13 @@ impl Node {
     #[must_use]
     pub const fn local_peer_id(&self) -> PeerId {
         self.local_peer_id
+    }
+
+    /// Returns the shared hot-reloadable [`DynamicAuthPolicy`] enforced on
+    /// incoming TLS 1.3 handshakes.
+    #[must_use]
+    pub fn auth_policy(&self) -> DynamicAuthPolicy {
+        self.endpoint.auth_policy()
     }
 
     /// Returns the local UDP socket address bound by this node.

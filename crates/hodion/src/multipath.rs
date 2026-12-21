@@ -9,10 +9,11 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use hodion_core::{
-    CloseReason, EndpointFilterPolicy, EstimatedPathMetrics, Keypair, MultipathScheduler, PathCost,
-    PathDirective, PathHealthConfig, PathId, PathManagerConfig, PathSnapshot, PathState,
-    PeerAuthPolicy, PeerId, RecoveryPolicy, RedundantDeduplicator, SchedulerPolicy, SessionEvent,
-    SessionId, SessionState, StreamIntent, TransportCapabilities, evaluate_path_health,
+    CloseReason, DynamicAuthPolicy, EndpointFilterPolicy, EstimatedPathMetrics, Keypair,
+    MultipathScheduler, PathCost, PathDirective, PathHealthConfig, PathId, PathManagerConfig,
+    PathSnapshot, PathState, PeerAuthPolicy, PeerId, REDUNDANT_FRAME_HEADER_LEN, RecoveryPolicy,
+    RedundantDeduplicator, SchedulerPolicy, SessionEvent, SessionId, SessionState, StreamIntent,
+    TransportCapabilities, decode_redundant_frame, encode_redundant_frame, evaluate_path_health,
 };
 use hodion_net::{InterfaceCost, NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{
@@ -28,7 +29,6 @@ use crate::locator::PeerLocator;
 use crate::path_manager::spawn_multipath_path_manager;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
-const REDUNDANT_HEADER_LEN: usize = 8;
 const MAX_CONCURRENT_REDUNDANT_READERS: usize = 64;
 const REDUNDANT_CHANNEL_CAPACITY: usize = 64;
 
@@ -220,6 +220,13 @@ impl MultipathNode {
     #[must_use]
     pub const fn local_peer_id(&self) -> PeerId {
         self.local_peer_id
+    }
+
+    /// Returns the shared hot-reloadable [`DynamicAuthPolicy`] enforced on
+    /// incoming TLS 1.3 handshakes.
+    #[must_use]
+    pub fn auth_policy(&self) -> DynamicAuthPolicy {
+        self.endpoint.auth_policy()
     }
 
     /// Returns the local UDP socket address bound by this node.
@@ -1133,7 +1140,7 @@ impl MultipathSession {
     }
 
     /// Replicates a small critical payload across distinct paths selected for
-    /// [`StreamIntent::Redundant`], framed with an 8-byte sequence header so
+    /// [`StreamIntent::Redundant`], framed with the versioned `HXR1` header so
     /// [`Self::recv_redundant`] can deduplicate arrivals.
     ///
     /// Succeeds as long as at least one replica transmits without error, and
@@ -1170,9 +1177,7 @@ impl MultipathSession {
             .inner
             .next_redundant_seq
             .fetch_add(1, Ordering::Relaxed);
-        let mut framed = Vec::with_capacity(REDUNDANT_HEADER_LEN + payload.len());
-        framed.extend_from_slice(&seq.to_be_bytes());
-        framed.extend_from_slice(payload);
+        let framed = encode_redundant_frame(seq, payload);
 
         let conn = self
             .inner
@@ -1226,11 +1231,11 @@ impl MultipathSession {
     ///
     /// # Errors
     ///
-    /// Returns [`HodionError::InvalidRedundantFrame`] if a frame is shorter
-    /// than 8 bytes, [`HodionError::SessionClosed`] if the session closed, or
-    /// [`HodionError::Transport`] if accepting fails.
+    /// Returns [`HodionError::InvalidRedundantFrame`] if a frame fails `HXR1`
+    /// header validation, [`HodionError::SessionClosed`] if the session
+    /// closed, or [`HodionError::Transport`] if accepting fails.
     pub async fn recv_redundant(&self, max_bytes: usize) -> Result<Vec<u8>, HodionError> {
-        let cap = max_bytes.saturating_add(REDUNDANT_HEADER_LEN);
+        let cap = max_bytes.saturating_add(REDUNDANT_FRAME_HEADER_LEN);
         let mut rx_guard = self.inner.redundant_rx.lock().await;
         if rx_guard.is_none() {
             let (tx, rx) = mpsc::channel(REDUNDANT_CHANNEL_CAPACITY);
@@ -1533,15 +1538,10 @@ async fn run_redundant_acceptor(
                                     return;
                                 }
                             };
-                            if frame.len() < REDUNDANT_HEADER_LEN {
-                                let _ = tx_reader.send(Err(HodionError::InvalidRedundantFrame)).await;
-                                return;
-                            }
-                            let Ok(seq_bytes) = <[u8; REDUNDANT_HEADER_LEN]>::try_from(&frame[..REDUNDANT_HEADER_LEN]) else {
+                            let Some((seq, payload)) = decode_redundant_frame(&frame) else {
                                 let _ = tx_reader.send(Err(HodionError::InvalidRedundantFrame)).await;
                                 return;
                             };
-                            let seq = u64::from_be_bytes(seq_bytes);
                             let Some(inner) = weak_reader.upgrade() else {
                                 return;
                             };
@@ -1550,7 +1550,7 @@ async fn run_redundant_acceptor(
                                 .lock()
                                 .map_or(true, |mut dedup| dedup.check_and_insert(seq));
                             if is_new {
-                                let _ = tx_reader.send(Ok(frame[REDUNDANT_HEADER_LEN..].to_vec())).await;
+                                let _ = tx_reader.send(Ok(payload.to_vec())).await;
                             } else {
                                 tracing::debug!(
                                     session_id = %inner.id,

@@ -52,12 +52,14 @@
 
 mod config;
 mod error;
+mod keystore;
 mod lan_discovery;
 mod locator;
 mod multipath;
 mod nat;
 mod node;
 mod path_manager;
+mod relay;
 mod session;
 mod stream;
 
@@ -67,19 +69,23 @@ pub use config::{
 pub use error::HodionError;
 pub use hodion_core::{
     CandidateEndpoint, CloseReason, DEFAULT_DEDUP_WINDOW, DEFAULT_LAN_DISCOVERY_PORT,
-    DEFAULT_LAN_MULTICAST_ADDR, DEFAULT_MAX_PATHS_PER_SESSION, EndpointFilterPolicy,
-    EndpointSource, EstimatedPathMetrics, FailoverConfig, FailoverDecision, IdentityError,
-    IntentSchedulerConfig, InvalidStateTransition, Keypair, LAN_BEACON_LEN, LanBeacon,
-    LanBeaconError, ManagedPathInfo, MultipathScheduler, MultipathStatusHint, NatMappingBehavior,
-    ObservedPathMetrics, PUNCH_PROBE_LEN, PathAction, PathCost, PathDirective, PathEndpoint,
-    PathHealthConfig, PathId, PathManagerConfig, PathRecord, PathRegistry, PathRegistryError,
-    PathSnapshot, PathState, PeerAuthPolicy, PeerId, PeerIdParseError, ProbeBudget, ProbePolicy,
-    PunchProbe, PunchProbeError, RecoveryPolicy, RedundantDeduplicator, STUN_HEADER_LEN,
-    STUN_MAGIC_COOKIE, SchedulerPolicy, SessionEvent, SessionId, SessionState, StaticPeerLocator,
-    StreamIntent, StunError, StunTransactionId, TransportCapabilities, classify_nat_mapping,
-    decode_binding_request, decode_binding_response, encode_binding_request,
-    encode_binding_response, evaluate_path_health, next_probe_delay, plan_multipath_actions,
-    select_failover_action,
+    DEFAULT_LAN_MULTICAST_ADDR, DEFAULT_MAX_PATHS_PER_SESSION, DynamicAuthPolicy,
+    EndpointFilterPolicy, EndpointSource, EstimatedPathMetrics, FailoverConfig, FailoverDecision,
+    IdentityError, IntentSchedulerConfig, InvalidStateTransition, Keypair, LAN_BEACON_LEN,
+    LanBeacon, LanBeaconError, MAX_RELAY_PAYLOAD, ManagedPathInfo, MultipathScheduler,
+    MultipathStatusHint, NatMappingBehavior, ObservedPathMetrics, PUNCH_PROBE_LEN, PathAction,
+    PathCost, PathDirective, PathEndpoint, PathHealthConfig, PathId, PathManagerConfig, PathRecord,
+    PathRegistry, PathRegistryError, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
+    PeerIdParseError, ProbeBudget, ProbePolicy, PunchProbe, PunchProbeError,
+    REDUNDANT_FRAME_HEADER_LEN, REDUNDANT_FRAME_MAGIC, REDUNDANT_FRAME_VERSION, RELAY_ACK_LEN,
+    RELAY_FORWARD_HEADER_LEN, RELAY_MAGIC, RELAY_REGISTER_LEN, RecoveryPolicy,
+    RedundantDeduplicator, RelayFrame, RelayFrameError, STUN_HEADER_LEN, STUN_MAGIC_COOKIE,
+    SchedulerPolicy, SessionEvent, SessionId, SessionState, StaticPeerLocator, StreamIntent,
+    StunError, StunTransactionId, TransportCapabilities, classify_nat_mapping,
+    decode_binding_request, decode_binding_response, decode_redundant_frame, decode_relay_frame,
+    encode_binding_request, encode_binding_response, encode_redundant_frame, encode_relay_ack,
+    encode_relay_forward, encode_relay_register, evaluate_path_health, next_probe_delay,
+    plan_multipath_actions, select_failover_action,
 };
 pub use hodion_net::{
     InterfaceCost, InterfaceEvent, InterfaceKind, InterfaceOperationalState, InterfaceWatcher,
@@ -90,6 +96,7 @@ pub use hodion_transport::{
     MultipathAffinity, MultipathConfig, MultipathPathStats, MultipathPathStatus, QuicConfig,
     TransportKind, sim,
 };
+pub use keystore::{FileKeyStore, KeyStore, MacosKeychainStore};
 pub use lan_discovery::{LanDiscoveryConfig, LanPeerLocator};
 pub use locator::PeerLocator;
 pub use multipath::{
@@ -101,5 +108,6 @@ pub use nat::{
     spawn_local_stun_server,
 };
 pub use node::{Node, NodeBuilder};
+pub use relay::{RelayClient, RelayClientConfig, RelayServer, RelayServerConfig, RelayServerStats};
 pub use session::Session;
 pub use stream::{BidiStream, RecvStream, SendStream};

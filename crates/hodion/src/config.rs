@@ -21,6 +21,7 @@ const SECRET_HEX_LEN: usize = SECRET_SEED_LEN * 2;
 
 /// Error returned when validating [`NodeConfig`], parsing environment
 /// overrides, or reading/writing keypair files.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// A bind address string could not be parsed as a [`SocketAddr`].
@@ -40,6 +41,9 @@ pub enum ConfigError {
     /// A persisted keypair file did not contain valid 32-byte hex material.
     #[error("invalid keypair file format: {0}")]
     InvalidKeyFormat(String),
+    /// A pluggable keystore backend (e.g., OS keychain) reported an error.
+    #[error("keystore error: {0}")]
+    KeyStore(String),
 }
 
 /// Top-level validated configuration shared across [`crate::Node`] and

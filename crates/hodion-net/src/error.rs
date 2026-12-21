@@ -3,6 +3,7 @@
 use thiserror::Error;
 
 /// Errors produced by OS interface discovery and per-interface socket binding.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum NetError {
     /// Failed to query local network interfaces from the OS.
