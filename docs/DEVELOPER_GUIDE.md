@@ -215,3 +215,17 @@ Try the end-to-end simulated example:
 ```bash
 RUST_LOG=hodion=info cargo run -p hodion --example autonomous_multipath
 ```
+
+---
+
+## 9. LAN Discovery & NAT Traversal (`LanPeerLocator`, STUN, Hole Punching)
+
+- **macOS native NIC & metered detection:** `discover_interfaces()` enriches macOS interfaces using `networksetup -listallhardwareports` and `ifconfig -a` so `en*` reports real `Wifi`/`Ethernet`/`Usb` kinds, `expensive`/`constrained`/hotspot links map to `InterfaceCost::Metered` (forwarded to `PathCost::Metered` via `MultipathNodeBuilder::bind_interface`), and `status: inactive` maps to `InterfaceOperationalState::Down`.
+- **Signed LAN multicast discovery (`LanPeerLocator`):** Announces and verifies 119-byte Ed25519-signed `LanBeacon` datagrams over link-local IPv4 multicast (`239.255.72.79:47901`). Forged or stale beacons are discarded, and background tasks exit automatically on `.stop()` or `Drop`.
+- **RFC 5389 STUN & NAT classification:** `discover_reflexive_addr` and `probe_nat_mapping` query one or two STUN servers (`spawn_local_stun_server` is included for local/self-hosted use) and classify `Direct`, `EndpointIndependent`, `AddressOrPortDependent`, or `Unknown`.
+- **Signed UDP hole punching:** `punch_udp_hole` exchanges Ed25519-signed 140-byte `PunchProbe` packets over a `tokio::net::UdpSocket`. Hand the punched socket straight into `NodeBuilder::udp_socket(sock.into_std()?)` or `MultipathNodeBuilder::udp_socket(sock.into_std()?)` to preserve the NAT mapping for the QUIC handshake.
+- **Symmetric NAT limitation:** `NatMappingBehavior::AddressOrPortDependent` typically cannot be traversed by direct UDP hole punching alone; an optional end-to-end-encrypted relay fallback remains planned.
+
+```bash
+cargo run -p hodion --example lan_discovery_and_nat
+```

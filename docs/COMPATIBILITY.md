@@ -39,7 +39,7 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 
 | Platform | Interface Discovery (`if-addrs`) | Per-NIC UDP Binding (`socket2`) | Runtime & Tests Status |
 | :--- | :--- | :--- | :--- |
-| **macOS (`aarch64`)** | Supported (`en*` → `InterfaceKind::Other`) | `IP_BOUND_IF` | **Verified** (all unit, integration, hardening tests, examples, and loopback benchmarks on macOS 27.3 / Apple M4). |
+| **macOS (`aarch64`)** | Enriched via `networksetup -listallhardwareports` & `ifconfig -a` (real `Wifi`/`Ethernet`/`Usb`/`Cellular`, `expensive`/`constrained` → `Metered`, `status: active`/`inactive`) | `IP_BOUND_IF` | **Verified** (all unit, integration, hardening tests, examples, multicast/STUN/hole-punch loopback tests, and loopback benchmarks on macOS 27.3 / Apple M4). |
 | **Linux (`x86_64` / `aarch64`)** | Supported (`eth*`/`enp*`/`wlan*`/`wwan*`/`usb*`/`lo*`) | `SO_BINDTODEVICE` | **API-targeted; CI workflow configured (`.github/workflows/ci.yml`).** Requires Linux/root to execute `scripts/netns_lab.sh`. |
 | **Windows** | Supported (`if-addrs` baseline) | `IP_UNICAST_IF` | **API-targeted; untested** (not yet compiled or runtime-tested on Windows runners). |
 
