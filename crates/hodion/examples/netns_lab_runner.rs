@@ -121,7 +121,8 @@ fn spawn_single_echo_loop(node: Node) -> tokio::task::JoinHandle<()> {
                     let Ok(data) = stream.read_to_end(MAX_ECHO_BYTES).await else {
                         break;
                     };
-                    let reply = decode_one_way_us(&data).map_or(data, |us| us.to_be_bytes().to_vec());
+                    let reply =
+                        decode_one_way_us(&data).map_or(data, |us| us.to_be_bytes().to_vec());
                     if stream.write_all(&reply).await.is_err() || stream.finish().is_err() {
                         break;
                     }

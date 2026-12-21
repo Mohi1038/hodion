@@ -348,7 +348,8 @@ async fn run_test_a_migration(
         return Err(format!("unexpected pre-migration echo: {r1:?}").into());
     }
 
-    let migrated_sock = std::net::UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(nic_b.ipv4, 0)))?;
+    let migrated_sock =
+        std::net::UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(nic_b.ipv4, 0)))?;
     migrated_sock.set_nonblocking(true)?;
     let started = Instant::now();
     let new_local = client.migrate_session_to_socket(&session, migrated_sock)?;
@@ -373,9 +374,7 @@ async fn run_test_a_migration(
             remote_addr,
         } = ev
         {
-            println!(
-                "  event PathMigrated: {from_local} -> {to_local} (remote={remote_addr})"
-            );
+            println!("  event PathMigrated: {from_local} -> {to_local} (remote={remote_addr})");
             saw_migrated_event = true;
         }
     }
@@ -659,9 +658,7 @@ async fn run_roam_stun(
     secs: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n=== Live Single-NIC Wi-Fi Roaming Validation (--roam-stun {secs}s) ===");
-    println!(
-        "  (Single-NIC handoff test; distinct from simultaneous dual-NIC validation.)"
-    );
+    println!("  (Single-NIC handoff test; distinct from simultaneous dual-NIC validation.)");
     let Some(base) = candidates.first() else {
         return Err(String::from("no active physical IPv4 interface found for --roam-stun").into());
     };
@@ -694,9 +691,7 @@ async fn run_roam_stun(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
     let mut roam_started: Option<Instant> = None;
 
-    println!(
-        "READY: switch Wi-Fi to another network (e.g. phone hotspot) within {secs}s..."
-    );
+    println!("READY: switch Wi-Fi to another network (e.g. phone hotspot) within {secs}s...");
     let _ = std::io::stdout().flush();
 
     loop {
@@ -761,13 +756,20 @@ async fn run_listen_dual(
     let peer_id = kp.peer_id();
     let server = MultipathNode::builder()
         .identity(kp)
-        .bind_addr(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)))
+        .bind_addr(SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::UNSPECIFIED,
+            port,
+        )))
         .build()?;
     let listen_port = server.local_addr()?.port();
     println!("\n=== Cross-Device Dual-NIC Multipath Echo Server ===");
     println!("  PEER_ID={}", peer_id.to_hex());
     for cand in candidates {
-        println!("  LISTEN={} ({})", SocketAddr::from((cand.ipv4, listen_port)), cand.iface.name);
+        println!(
+            "  LISTEN={} ({})",
+            SocketAddr::from((cand.ipv4, listen_port)),
+            cand.iface.name
+        );
     }
     if candidates.is_empty() {
         println!("  LISTEN=0.0.0.0:{listen_port}");
@@ -798,7 +800,10 @@ async fn run_connect_dual(opts: &ConnectDualOpts) -> Result<(), Box<dyn std::err
     let peer: PeerId = opts.peer_hex.parse()?;
     let addr_a: SocketAddr = opts.addr_a.parse()?;
     let addr_b: SocketAddr = opts.addr_b.parse()?;
-    println!("\n=== Cross-Device Dual-NIC Multipath Client ({}s) ===", opts.duration_secs);
+    println!(
+        "\n=== Cross-Device Dual-NIC Multipath Client ({}s) ===",
+        opts.duration_secs
+    );
 
     let client = MultipathNode::builder()
         .identity(Keypair::generate()?)
