@@ -18,12 +18,14 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod multipath;
 mod quic;
 pub mod sim;
 
 use hodion_core::TransportCapabilities;
 
 pub use error::TransportError;
+pub use multipath::{MultipathAffinity, MultipathConfig, MultipathPathStats, MultipathPathStatus};
 pub use quic::{QuicConfig, QuicConnection, QuicEndpoint, QuicRecvStream, QuicSendStream};
 
 /// Supported transport protocol families modeled by HODION.
