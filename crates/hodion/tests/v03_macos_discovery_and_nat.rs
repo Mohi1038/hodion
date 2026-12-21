@@ -60,6 +60,19 @@ async fn macos_interface_discovery_and_path_cost_mapping() {
         let server_addr = ok_or_panic(server.local_addr(), "server addr");
         let server_peer = server.local_peer_id();
         let loopback = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+        #[cfg(target_os = "windows")]
+        let client = {
+            let prebound = ok_or_panic(std::net::UdpSocket::bind(loopback), "bind prebound udp");
+            ok_or_panic(prebound.set_nonblocking(true), "set_nonblocking");
+            ok_or_panic(
+                MultipathNode::builder()
+                    .udp_socket(prebound)
+                    .bind_interface(metered_lo, loopback)
+                    .build(),
+                "client build",
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
         let client = ok_or_panic(
             MultipathNode::builder()
                 .bind_interface(metered_lo, loopback)

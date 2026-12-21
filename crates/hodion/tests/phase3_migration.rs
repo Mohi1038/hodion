@@ -73,14 +73,31 @@ async fn live_quic_connection_migration_preserves_open_stream() {
         };
         let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 
-        let server = Node::builder()
-            .bind_interface(loopback.clone(), bind_addr)
-            .build()
-            .unwrap_or_else(|e| panic!("server bind: {e}"));
-        let client = Node::builder()
-            .bind_interface(loopback.clone(), bind_addr)
-            .build()
-            .unwrap_or_else(|e| panic!("client bind: {e}"));
+        #[cfg(target_os = "windows")]
+        let (server, client) = {
+            let _ = &loopback;
+            let server = Node::builder()
+                .bind_addr(bind_addr)
+                .build()
+                .unwrap_or_else(|e| panic!("server bind: {e}"));
+            let client = Node::builder()
+                .bind_addr(bind_addr)
+                .build()
+                .unwrap_or_else(|e| panic!("client bind: {e}"));
+            (server, client)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (server, client) = {
+            let server = Node::builder()
+                .bind_interface(loopback.clone(), bind_addr)
+                .build()
+                .unwrap_or_else(|e| panic!("server bind: {e}"));
+            let client = Node::builder()
+                .bind_interface(loopback.clone(), bind_addr)
+                .build()
+                .unwrap_or_else(|e| panic!("client bind: {e}"));
+            (server, client)
+        };
         let server_peer = server.local_peer_id();
         let server_addr = server
             .local_addr()
@@ -142,6 +159,18 @@ async fn live_quic_connection_migration_preserves_open_stream() {
         };
         assert_eq!(&buf[..n1], b"before-migration");
 
+        #[cfg(target_os = "windows")]
+        let new_local = {
+            let migrated_sock = std::net::UdpSocket::bind(bind_addr)
+                .unwrap_or_else(|e| panic!("bind migrated socket failed: {e}"));
+            migrated_sock
+                .set_nonblocking(true)
+                .unwrap_or_else(|e| panic!("set_nonblocking failed: {e}"));
+            client
+                .migrate_session_to_socket(&session, migrated_sock)
+                .unwrap_or_else(|e| panic!("migrate failed: {e}"))
+        };
+        #[cfg(not(target_os = "windows"))]
         let new_local = client
             .migrate_session_to_interface(&session, &loopback, bind_addr)
             .unwrap_or_else(|e| panic!("migrate failed: {e}"));

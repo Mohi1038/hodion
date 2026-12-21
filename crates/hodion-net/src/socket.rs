@@ -148,31 +148,42 @@ mod tests {
         };
 
         let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
-        let sender = match bind_udp_to_interface(lo, addr) {
-            Ok(s) => s,
-            Err(err) => panic!("bind sender failed: {err}"),
-        };
-        let receiver = match bind_udp_to_interface(lo, addr) {
-            Ok(s) => s,
-            Err(err) => panic!("bind receiver failed: {err}"),
-        };
-        let recv_addr = match receiver.local_addr() {
-            Ok(a) => a,
-            Err(err) => panic!("receiver local_addr failed: {err}"),
-        };
-        let _ = sender.set_nonblocking(false);
-        let _ = receiver.set_nonblocking(false);
-        let _ = receiver.set_read_timeout(Some(core::time::Duration::from_secs(2)));
+        #[cfg(target_os = "windows")]
+        {
+            assert!(matches!(
+                bind_udp_to_interface(lo, addr),
+                Err(NetError::UnsupportedPlatform(_))
+            ));
+            return;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let sender = match bind_udp_to_interface(lo, addr) {
+                Ok(s) => s,
+                Err(err) => panic!("bind sender failed: {err}"),
+            };
+            let receiver = match bind_udp_to_interface(lo, addr) {
+                Ok(s) => s,
+                Err(err) => panic!("bind receiver failed: {err}"),
+            };
+            let recv_addr = match receiver.local_addr() {
+                Ok(a) => a,
+                Err(err) => panic!("receiver local_addr failed: {err}"),
+            };
+            let _ = sender.set_nonblocking(false);
+            let _ = receiver.set_nonblocking(false);
+            let _ = receiver.set_read_timeout(Some(core::time::Duration::from_secs(2)));
 
-        let payload = b"hodion-if-bound";
-        assert_eq!(sender.send_to(payload, recv_addr).ok(), Some(payload.len()));
+            let payload = b"hodion-if-bound";
+            assert_eq!(sender.send_to(payload, recv_addr).ok(), Some(payload.len()));
 
-        let mut buf = [0_u8; 64];
-        let (n, _) = match receiver.recv_from(&mut buf) {
-            Ok(pair) => pair,
-            Err(err) => panic!("recv_from failed: {err}"),
-        };
-        assert_eq!(&buf[..n], payload);
+            let mut buf = [0_u8; 64];
+            let (n, _) = match receiver.recv_from(&mut buf) {
+                Ok(pair) => pair,
+                Err(err) => panic!("recv_from failed: {err}"),
+            };
+            assert_eq!(&buf[..n], payload);
+        }
     }
 
     #[test]

@@ -40,6 +40,37 @@ async fn interface_watcher_discovers_local_interfaces_and_drops_cleanly() {
         .unwrap_or_else(|_| panic!("test timed out"));
 }
 
+fn build_loopback_pair(loopback: hodion::NetworkInterface, bind_addr: SocketAddr) -> (Node, Node) {
+    #[cfg(target_os = "windows")]
+    {
+        assert!(matches!(
+            Node::builder().bind_interface(loopback, bind_addr).build(),
+            Err(HodionError::Net(hodion::NetError::UnsupportedPlatform(_)))
+        ));
+        let server = Node::builder()
+            .bind_addr(bind_addr)
+            .build()
+            .unwrap_or_else(|e| panic!("server bind_addr failed: {e}"));
+        let client = Node::builder()
+            .bind_addr(bind_addr)
+            .build()
+            .unwrap_or_else(|e| panic!("client bind_addr failed: {e}"));
+        (server, client)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let server = Node::builder()
+            .bind_interface(loopback.clone(), bind_addr)
+            .build()
+            .unwrap_or_else(|e| panic!("server bind_interface failed: {e}"));
+        let client = Node::builder()
+            .bind_interface(loopback, bind_addr)
+            .build()
+            .unwrap_or_else(|e| panic!("client bind_interface failed: {e}"));
+        (server, client)
+    }
+}
+
 #[tokio::test]
 async fn node_bound_to_os_interface_connects_via_static_locator() {
     let run = async {
@@ -54,14 +85,7 @@ async fn node_bound_to_os_interface_connects_via_static_locator() {
         };
 
         let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
-        let server = Node::builder()
-            .bind_interface(loopback.clone(), bind_addr)
-            .build()
-            .unwrap_or_else(|e| panic!("server bind_interface failed: {e}"));
-        let client = Node::builder()
-            .bind_interface(loopback, bind_addr)
-            .build()
-            .unwrap_or_else(|e| panic!("client bind_interface failed: {e}"));
+        let (server, client) = build_loopback_pair(loopback, bind_addr);
 
         let server_peer = server.local_peer_id();
         let server_addr = server
