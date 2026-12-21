@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use bytes::Bytes;
-use hodion_core::{CloseReason, PeerId, TransportCapabilities};
+use hodion_core::{CloseReason, ObservedPathMetrics, PeerId, TransportCapabilities};
 use quinn::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
 use rustls_pki_types::CertificateDer;
 
@@ -47,6 +47,37 @@ impl QuicConnection {
     #[must_use]
     pub fn rtt(&self) -> Duration {
         self.inner.rtt()
+    }
+
+    /// Reads live observed transport metrics directly from QUIC ACK/loss
+    /// counters without emitting extra probe traffic.
+    ///
+    /// `now` is a monotonic timestamp relative to the caller's epoch and is
+    /// recorded in `last_activity_at` once inbound UDP datagrams have been
+    /// observed on the connection.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn observed_metrics(&self, now: Duration) -> ObservedPathMetrics {
+        let stats = self.inner.stats();
+        let sent = stats.path.sent_packets;
+        let lost = stats.path.lost_packets;
+        let loss_rate = if sent > 0 {
+            (lost as f64 / sent as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let last_activity_at = (stats.udp_rx.datagrams > 0).then_some(now);
+
+        ObservedPathMetrics {
+            srtt: Some(stats.path.rtt),
+            rtt_var: None,
+            loss_rate,
+            bytes_in_flight: 0,
+            cwnd: stats.path.cwnd,
+            packets_sent: sent,
+            packets_lost: lost,
+            last_activity_at,
+        }
     }
 
     /// Opens a new bidirectional stream to the remote peer.

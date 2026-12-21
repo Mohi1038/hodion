@@ -1,11 +1,11 @@
 //! Listening and dialing QUIC endpoint wrapper.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
 use hodion_core::{Keypair, PeerId};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig, VarInt};
+use quinn::{ClientConfig, Endpoint, EndpointConfig, ServerConfig, TransportConfig, VarInt};
 
 use crate::error::TransportError;
 use crate::quic::config::QuicConfig;
@@ -41,6 +41,42 @@ impl QuicEndpoint {
         server_config.transport_config(Arc::clone(&transport_config));
 
         let endpoint = Endpoint::server(server_config, bind_addr)?;
+        Ok(Self {
+            endpoint,
+            keypair,
+            transport_config,
+        })
+    }
+
+    /// Constructs a QUIC endpoint over an existing non-blocking UDP socket
+    /// (for example, one pinned to a specific OS interface via `hodion-net`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::TlsConfig`] if TLS/runtime setup fails or
+    /// [`TransportError::Bind`] if initializing the endpoint over `socket`
+    /// fails.
+    pub fn from_udp_socket(
+        socket: UdpSocket,
+        keypair: Keypair,
+        config: &QuicConfig,
+    ) -> Result<Self, TransportError> {
+        let transport_config = config.to_quinn_transport()?;
+        let server_tls = build_server_tls_config(&keypair, config.auth_policy.clone())?;
+        let server_crypto = QuicServerConfig::try_from(server_tls)
+            .map_err(|err| TransportError::TlsConfig(err.to_string()))?;
+        let mut server_config = ServerConfig::with_crypto(Arc::new(server_crypto));
+        server_config.transport_config(Arc::clone(&transport_config));
+
+        let runtime = quinn::default_runtime().ok_or_else(|| {
+            TransportError::TlsConfig(String::from("no async runtime available for quinn"))
+        })?;
+        let endpoint = Endpoint::new(
+            EndpointConfig::default(),
+            Some(server_config),
+            socket,
+            runtime,
+        )?;
         Ok(Self {
             endpoint,
             keypair,
