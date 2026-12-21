@@ -160,9 +160,38 @@ Observed `InterfaceWatcher` transition sequence during the live handoff:
 
 *(Multipath autonomous failover completed **4.6× faster** than single-path outage recovery on the same kernel link-down event because the surviving `veth-a1` path was already open and validated.)*
 
+### 5.3 Post-Migration Re-Verification (`aws-lc-rs v1.20.0`, `X25519MLKEM768` PQ Hybrid KX)
+
+After migrating `rustls`, `quinn`, and `noq` off deprecated `ring` to `aws-lc-rs v1.20.0` with `prefer-post-quantum` (`X25519MLKEM768`), the full Linux `netns` validation suite (`./scripts/run_netns_validation.sh`) was re-run cleanly on `Linux 6.10.14-linuxkit aarch64` with zero warnings:
+
+- `symmetric`: `2.00 MiB` echo in `560.93 ms` (**`3.57 MiB/s`**), `Bulk → Aggregate([0, 1])`
+- `asymmetric`: `0.50 MiB` echo in `351.45 ms` (**`1.42 MiB/s`**), `Bulk → Pin(0)`
+- `lossy`: single-path `p50=25.07 ms` / `p99=29.15 ms` (`1.16×`); redundant `p50=25.52 ms` / `p99=31.13 ms` (`1.22×`), `p0` auto-classified `Degraded` (`2/23`, `8.7%`)
+- `ip link set veth-a0 down`: autonomous multipath failover in **`779.59 ms`**; single-path outage recovery in **`3,654.09 ms`** (both preserved `SessionId`)
+
 ---
 
-## 6. Honest Engineering Takeaways & Known Limitations
+## 6. Continuous Fuzzing Verification (`cargo-fuzz` / `libFuzzer`)
+
+> **Environment label:** Native macOS `aarch64` (Apple M4), `cargo-fuzz v0.13.2`,
+> `rustc 1.103.0-nightly (47a8f579a 2026-12-20)`, `-max_total_time=10` per target
+> (nightly workflow configured in `.github/workflows/fuzz.yml`).
+
+| Fuzz Target | Executions | Wall Time | Coverage (`cov` / `ft`) | Crashes / Panics |
+| :--- | ---: | ---: | :--- | ---: |
+| `peer_id_hex` | 7,173,723 | 11 s | `57` / `112` | 0 |
+| `lan_beacon` | 1,424,201 | 11 s | `533` / `854` | 0 |
+| `stun_codec` | 6,910,826 | 11 s | *(truncated)* | 0 |
+| `punch_probe` | 7,213,883 | 11 s | `36` / `36` | 0 |
+| `relay_frame` | 2,580,121 | 11 s | *(truncated)* | 0 |
+| `redundant_frame` | 6,880,150 | 11 s | `65` / `65` | 0 |
+| **Total** | **32,182,904** | **66 s** | — | **0** |
+
+*(The `cov`/`ft` summary lines for `stun_codec` and `relay_frame` scrolled past `tail -n 10` due to libFuzzer dictionary output; both targets completed cleanly with exit code 0 and zero crashes.)*
+
+---
+
+## 7. Honest Engineering Takeaways & Known Limitations
 
 1. **Control-plane overhead is negligible:** Path health evaluation (`5.3 ns`), registry updates (`15.4 ns`), deduplication (`48.7 ns`), and 2–16 path scheduling (`25.8–374.4 ns`) are orders of magnitude below network RTTs.
 2. **Single-path raw loopback throughput favors `quinn`:** Over a single clean loopback path, `noq` multipath framing delivered **178.7 MiB/s vs. 189.6 MiB/s** (~5.7% lower). Multipath should **not** be enabled unconditionally for single-interface loopback/LAN workloads that don't need it.

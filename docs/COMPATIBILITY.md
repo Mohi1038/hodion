@@ -25,10 +25,10 @@ This document tracks toolchain, protocol, API versioning, and platform support g
 | **Peer Identity** | Ed25519 (32-byte public key) via `ed25519-dalek 2` | Strict signature verification (`verify_strict`), zeroized secret scalar on drop. |
 | **Authentication** | TLS 1.3 RFC 7250 Raw Public Keys | Uses 12-byte RFC 8410 Ed25519 SPKI DER prefix; mandatory mutual auth; synthetic SNI `"hodion.invalid"`. |
 | **0-RTT** | **Disabled** | Disabled by default to prevent replay attacks on non-idempotent application data. |
-| **TLS Crypto Provider** | `rustls 0.23` (`ring`) | Post-quantum key agreement is not yet enabled; `ring::default_provider()` is isolated in `crates/hodion-transport/src/quic/tls.rs`. |
+| **TLS Crypto Provider** | `rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum`) | **`aws-lc-rs v1.20.0`** with post-quantum hybrid key exchange (**`X25519MLKEM768`**) preferred, isolated in `crates/hodion-transport/src/quic/tls.rs`. Verified on macOS and Linux 6.10 `netns`. |
 | **Single-Path Transport** | `quinn 0.11` (RFC 9000 QUIC) | Supports live socket rebind migration (`PATH_CHALLENGE` / `PATH_RESPONSE`). |
 | **Multipath Transport** | `noq 1.7` (`draft-ietf-quic-multipath`) | Pre-RFC draft protocol; peers must use compatible `draft-ietf-quic-multipath` versions. |
-| **Redundant Framing** | 8-byte big-endian `u64` sequence header | Internal framing for `send_redundant` / `recv_redundant`, bounded FIFO deduplication (`DEFAULT_DEDUP_WINDOW = 1024`). |
+| **Redundant Framing** | 14-byte versioned `HXR1` header | `magic(4) \| version(1) \| flags(1) \| seq(8 BE)` for `send_redundant` / `recv_redundant`, bounded FIFO deduplication (`DEFAULT_DEDUP_WINDOW = 1024`). |
 | **TCP+TLS Fallback** | *Not implemented* | `TransportKind::TcpTls` declares honest `reconnect_only: true` contract only. |
 
 ---
@@ -41,7 +41,7 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 | :--- | :--- | :--- | :--- |
 | **macOS (`aarch64`)** | Enriched via `networksetup -listallhardwareports` & `ifconfig -a` (real `Wifi`/`Ethernet`/`Usb`/`Cellular`, `expensive`/`constrained` → `Metered`, `Bluetooth PAN`/tether classified metered, `status: active`/`inactive`). *Note:* macOS 27.3 lacks built-in Samsung RNDIS USB tethering (`0x04e8:0x6864`) and omits Bluetooth PAN from *Add Service*. | `IP_BOUND_IF` | **Verified** (all unit, integration, hardening tests, examples, loopback benchmarks, real WAN STUN egress, and live single-NIC Wi-Fi roaming handoff on macOS 27.3 / Apple M4). |
 | **Linux (`x86_64` / `aarch64`)** | Supported (`eth*`/`enp*`/`wlan*`/`wwan*`/`usb*`/`lo*`) | `SO_BINDTODEVICE` | **`aarch64` Verified** (full workspace tests warning-free, `SO_BINDTODEVICE` on dual `veth`, `tc netem` profiles, and `ip link down` failover inside Docker Desktop `Linux 6.10.14-linuxkit aarch64`). `x86_64` CI configured in `.github/workflows/ci.yml`. |
-| **Windows** | Supported (`if-addrs` baseline) | `IP_UNICAST_IF` | **API-targeted; untested** (not yet compiled or runtime-tested on Windows runners). |
+| **Windows** | Supported (`if-addrs` baseline) | Returns `NetError::UnsupportedPlatform("windows")` (no safe `IP_UNICAST_IF` wrapper in `socket2 0.6` under `#![forbid(unsafe_code)]`) | **`x86_64-pc-windows-gnu` cross-check verified** (`hodion-core` + `hodion-net`); `windows-latest` added to `.github/workflows/ci.yml` (runtime execution pending Windows runner/hardware). |
 
 ---
 
@@ -53,5 +53,7 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 | Simulated delay / jitter / loss / blackhole (`hodion::sim`) | **Tested & Benchmarked** | `phase2_network.rs`–`phase5_hardening.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
 | Linux `ip netns` + dual `veth` + `tc netem` + `ip link down` | **Tested & Benchmarked (`Linux 6.10.14-linuxkit aarch64`)** | [scripts/run_netns_validation.sh](../scripts/run_netns_validation.sh), [BENCHMARKS.md](BENCHMARKS.md) |
 | Physical single-NIC Wi-Fi roaming (`en0`: Android hotspot ↔ Home Wi-Fi) | **Tested on real hardware (`0.55 s` IP / `0.80 s` STUN)** | `examples/physical_dual_nic.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
-| Physical simultaneous dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G) | **Pending (pre-`1.0` gate; needs 2nd macOS-supported NIC)** | [ROADMAP.md](../ROADMAP.md) |
-| Independent third-party cryptographic audit | **Pending (pre-`1.0` gate)** | [SECURITY.md](../SECURITY.md) |
+| `aws-lc-rs` + `X25519MLKEM768` PQ hybrid key exchange | **Tested on macOS & Linux 6.10 `netns`** | `crates/hodion-transport/src/quic/tls.rs`, [AUDIT_SCOPE.md](AUDIT_SCOPE.md) |
+| Continuous `cargo-fuzz` (`libFuzzer`, 6 untrusted parsers) | **Verified locally (32.18M runs, 0 crashes) + nightly CI** | `fuzz/`, `.github/workflows/fuzz.yml`, [BENCHMARKS.md](BENCHMARKS.md) |
+| Physical simultaneous dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G) | **Cross-device harness ready (`--listen-dual` / `--connect-dual`); awaits 2nd macOS-supported NIC or 2nd host** | `examples/physical_dual_nic.rs`, [ROADMAP.md](../ROADMAP.md) |
+| Independent third-party cryptographic audit | **Scope prepared ([AUDIT_SCOPE.md](AUDIT_SCOPE.md)); external audit pending** | [SECURITY.md](../SECURITY.md) |
