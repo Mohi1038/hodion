@@ -70,6 +70,8 @@ HODION tracks every component with explicit maturity stages:
 | Adversarial fuzz-style & stress hardening (`phase5_hardening`) | `hodion/tests/` | Tested | 10k-step FSM/hex fuzz, 5k scheduler fuzz, 100k dedup, handshake flood |
 | Linux `netns` + `tc netem` lab script | `scripts/netns_lab.sh` | Implemented | Dual-veth lab script (`bash -n` verified; requires Linux/root to run) |
 | Validated `NodeConfig`, `HODION_*` env loader & `0o600` keypair persistence | `hodion` | Tested | `NodeBuilder::from_config`, `MultipathNodeBuilder::from_config`, zeroized buffers |
+| `MultipathNode` parity (`PeerLocator`, datagrams, migration, Tier 2 recovery) | `hodion` | Tested | `connect_peer`, `connect_peer_with_recovery`, `send_datagram`/`recv_datagram`, `migrate_session_to_*` |
+| Autonomous `PathManager` & `Session` health monitor (`Weak` task handles) | `hodion-core` / `hodion` | Tested | `plan_multipath_actions`, `connect_managed`, `enable_path_manager`, `enable_health_monitor`; real probe-failure `PATH_ABANDON` |
 | Developer guide, compatibility matrix, security/contributing/changelog & CI | `docs/`, `.github/` | Implemented | SemVer `0.1.x` developer preview; no external security audit yet |
 
 ---
@@ -113,6 +115,7 @@ cargo test --workspace
 cargo run -p hodion --example ping_pong
 cargo run -p hodion --example live_migration
 cargo run -p hodion --example multipath_intents
+cargo run -p hodion --example autonomous_multipath
 cargo bench -p hodion-core --bench core_control_plane
 cargo run --release -p hodion --example bench_suite
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

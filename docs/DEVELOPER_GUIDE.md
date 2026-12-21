@@ -166,4 +166,52 @@ Run any bundled example with `RUST_LOG=info` or `RUST_LOG=debug`:
 RUST_LOG=hodion=info cargo run -p hodion --example ping_pong
 RUST_LOG=hodion=info cargo run -p hodion --example live_migration
 RUST_LOG=hodion=debug cargo run -p hodion --example multipath_intents
+RUST_LOG=hodion=info cargo run -p hodion --example autonomous_multipath
+```
+
+---
+
+## 8. Autonomous Path Management & `MultipathNode` Parity
+
+`MultipathNode` and `MultipathSession` support the same core lifecycle features as `Node` / `Session`:
+- **Locator dialing:** `MultipathNode::connect_peer` and `MultipathNode::connect_peer_with_recovery` (Tier 2 outage recovery preserving `SessionId` and pinned `PeerId`).
+- **Datagrams:** `MultipathSession::send_datagram`, `recv_datagram`, and `max_datagram_size`.
+- **Live migration:** `MultipathNode::migrate_session_to_socket` and `migrate_session_to_interface`.
+- **Autonomous path management:** `MultipathNode::connect_managed` (or `MultipathSession::enable_path_manager`) runs a non-owning (`Weak`) background task driven by the sans-I/O `plan_multipath_actions` planner. It:
+  - Opens missing locator candidates up to `PathManagerConfig::max_managed_paths`.
+  - Sends rate-limited `ping_path` probes on idle/degraded/suspect paths and suppresses probes on healthy traffic-carrying paths.
+  - Tracks real probe successes and failures (`udp_rx_datagrams` progress) so silent blackholed paths transition `Active -> Suspect -> Failed` and are abandoned cleanly (`PATH_ABANDON`, emitting `SessionEvent::PathClosed`) while another usable path remains.
+  - Exits automatically when the session closes or all caller handles are dropped.
+- **Single-path health monitoring:** `Session::enable_health_monitor` runs the equivalent non-owning background loop calling `evaluate_health` and emitting `SessionEvent::PathStateChanged`.
+
+```rust
+use std::sync::Arc;
+use hodion::{
+    EndpointFilterPolicy, MultipathNode, PathManagerConfig, PeerId, RecoveryPolicy,
+    StaticPeerLocator,
+};
+
+# async fn example(
+#     client: &MultipathNode,
+#     peer_id: PeerId,
+#     locator: Arc<StaticPeerLocator>,
+# ) -> Result<(), hodion::HodionError> {
+let session = client
+    .connect_managed(
+        peer_id,
+        locator,
+        EndpointFilterPolicy::lan_and_direct(),
+        RecoveryPolicy::default(),
+        PathManagerConfig::default(),
+    )
+    .await?;
+# session.close("done");
+# Ok(())
+# }
+```
+
+Try the end-to-end simulated example:
+
+```bash
+RUST_LOG=hodion=info cargo run -p hodion --example autonomous_multipath
 ```
