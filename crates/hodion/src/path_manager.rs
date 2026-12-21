@@ -1,7 +1,7 @@
 //! Background autonomous path-management tasks for [`crate::MultipathSession`]
 //! and [`crate::Session`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +24,6 @@ const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 #[derive(Default)]
 struct ManagerState {
     last_probed: BTreeMap<PathId, Instant>,
-    last_tx_datagrams: BTreeMap<PathId, u64>,
     last_rx_datagrams: BTreeMap<PathId, u64>,
     pending_probe: BTreeMap<PathId, (u64, Instant)>,
     failed_candidate_until: BTreeMap<SocketAddr, Instant>,
@@ -162,7 +161,8 @@ fn update_probe_counters(
     config: &PathManagerConfig,
     mgr: &mut ManagerState,
     now: Instant,
-) {
+) -> BTreeSet<PathId> {
+    let mut rx_active = BTreeSet::new();
     for id in session.path_ids() {
         let current_rx = session.path_stats(id).map_or(0, |s| s.udp_rx_datagrams);
         let prev_rx = mgr
@@ -172,16 +172,19 @@ fn update_probe_counters(
         if current_rx > prev_rx {
             session.record_probe_success(id);
             mgr.pending_probe.remove(&id);
+            rx_active.insert(id);
         } else if let Some((rx_at_send, sent_at)) = mgr.pending_probe.get(&id).copied() {
             if current_rx > rx_at_send {
                 session.record_probe_success(id);
                 mgr.pending_probe.remove(&id);
+                rx_active.insert(id);
             } else if now.saturating_duration_since(sent_at) >= config.probe.validation_interval {
                 session.record_probe_failure(id);
                 mgr.pending_probe.remove(&id);
             }
         }
     }
+    rx_active
 }
 
 async fn reconcile_multipath(
@@ -195,15 +198,13 @@ async fn reconcile_multipath(
     mgr.failed_candidate_until.retain(|_, until| *until > now);
 
     // Update probe success/failure counters before evaluating path health snapshots.
-    update_probe_counters(session, config, mgr, now);
+    let rx_active = update_probe_counters(session, config, mgr, now);
 
     let snapshots = session.path_snapshots();
     let mut managed = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
         let id = snapshot.id;
-        let current_tx = session.path_stats(id).map_or(0, |s| s.udp_tx_datagrams);
-        let prev_tx = mgr.last_tx_datagrams.insert(id, current_tx).unwrap_or(0);
-        let is_carrying_traffic = current_tx > prev_tx;
+        let is_carrying_traffic = rx_active.contains(&id);
         let advertised_status = from_mp_status(session.path_advertised_status(id));
         let since_last_probe = mgr
             .last_probed
@@ -276,9 +277,13 @@ async fn reconcile_multipath(
                     );
                 }
                 mgr.last_probed.remove(&path_id);
-                mgr.last_tx_datagrams.remove(&path_id);
                 mgr.last_rx_datagrams.remove(&path_id);
                 mgr.pending_probe.remove(&path_id);
+                for survivor in session.path_ids() {
+                    if survivor != path_id {
+                        send_tracked_probe(session, survivor, mgr);
+                    }
+                }
             }
         }
     }
