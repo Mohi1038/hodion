@@ -1,0 +1,54 @@
+[package]
+name = "hodion-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hodion-core = { path = "../crates/hodion-core" }
+
+[[bin]]
+name = "peer_id_hex"
+path = "fuzz_targets/peer_id_hex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_beacon"
+path = "fuzz_targets/lan_beacon.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stun_codec"
+path = "fuzz_targets/stun_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "punch_probe"
+path = "fuzz_targets/punch_probe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_frame"
+path = "fuzz_targets/relay_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redundant_frame"
+path = "fuzz_targets/redundant_frame.rs"
+test = false
+doc = false
+bench = false

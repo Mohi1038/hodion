@@ -6,6 +6,7 @@ members = [
     "crates/hodion-transport",
     "crates/hodion",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
