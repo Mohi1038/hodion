@@ -1,6 +1,7 @@
 //! Authenticated `noq` Multipath QUIC connection, path, stream, and
 //! datagram wrappers.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -24,15 +25,26 @@ pub struct MultipathConnection {
     inner: Connection,
     remote_peer: PeerId,
     known_paths: Arc<RwLock<Vec<PathId>>>,
+    path_remotes: Arc<RwLock<BTreeMap<PathId, SocketAddr>>>,
+    path_activity: Arc<RwLock<BTreeMap<PathId, (u64, Duration)>>>,
 }
 
 impl MultipathConnection {
     pub(crate) fn from_noq(inner: Connection) -> Result<Self, TransportError> {
         let remote_peer = extract_remote_peer(&inner)?;
+        let mut remotes = BTreeMap::new();
+        if let Some(addr) = inner
+            .path(noq::PathId::from(0_u32))
+            .and_then(|p| p.remote_address().ok())
+        {
+            remotes.insert(PathId::new(0), addr);
+        }
         Ok(Self {
             inner,
             remote_peer,
             known_paths: Arc::new(RwLock::new(vec![PathId::new(0)])),
+            path_remotes: Arc::new(RwLock::new(remotes)),
+            path_activity: Arc::new(RwLock::new(BTreeMap::new())),
         })
     }
 
@@ -40,6 +52,38 @@ impl MultipathConnection {
     #[must_use]
     pub const fn remote_peer(&self) -> PeerId {
         self.remote_peer
+    }
+
+    /// Returns the primary remote socket address of this connection.
+    #[must_use]
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.inner
+            .path(noq::PathId::from(0_u32))
+            .and_then(|p| p.remote_address().ok())
+            .or_else(|| self.path_remote_addr(PathId::new(0)))
+            .or_else(|| {
+                self.path_remotes
+                    .read()
+                    .ok()
+                    .and_then(|g| g.values().next().copied())
+            })
+            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)))
+    }
+
+    /// Returns the recorded remote socket address for `path_id`, if known.
+    #[must_use]
+    pub fn path_remote_addr(&self, path_id: PathId) -> Option<SocketAddr> {
+        self.path_remotes
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&path_id).copied())
+    }
+
+    /// Returns the largest unreliable datagram payload currently permitted,
+    /// if supported by the negotiated peer transport parameters.
+    #[must_use]
+    pub fn max_datagram_size(&self) -> Option<usize> {
+        self.inner.max_datagram_size()
     }
 
     /// Returns the honest capability contract for Multipath QUIC.
@@ -89,6 +133,9 @@ impl MultipathConnection {
                         && !guard.contains(&id)
                     {
                         guard.push(id);
+                    }
+                    if let Ok(mut remotes) = self.path_remotes.write() {
+                        remotes.insert(id, remote_addr);
                     }
                     return Ok(id);
                 }
@@ -145,6 +192,12 @@ impl MultipathConnection {
         if let Ok(mut guard) = self.known_paths.write() {
             guard.retain(|&id| id != path_id);
         }
+        if let Ok(mut remotes) = self.path_remotes.write() {
+            remotes.remove(&path_id);
+        }
+        if let Ok(mut activity) = self.path_activity.write() {
+            activity.remove(&path_id);
+        }
         Ok(())
     }
 
@@ -176,7 +229,8 @@ impl MultipathConnection {
         } else {
             0.0
         };
-        let last_activity_at = (stats.udp_rx.datagrams > 0).then_some(now);
+        let last_activity_at =
+            record_rx_activity(&self.path_activity, path_id, stats.udp_rx.datagrams, now);
 
         Some(MultipathPathStats {
             path_id,
@@ -389,6 +443,27 @@ fn extract_remote_peer(conn: &Connection) -> Result<PeerId, TransportError> {
     decode_ed25519_spki(leaf.as_ref())
 }
 
+fn record_rx_activity(
+    table: &RwLock<BTreeMap<PathId, (u64, Duration)>>,
+    path_id: PathId,
+    udp_rx_datagrams: u64,
+    now: Duration,
+) -> Option<Duration> {
+    let mut guard = table.write().ok()?;
+    match guard.get(&path_id).copied() {
+        Some((prev_rx, _)) if udp_rx_datagrams > prev_rx => {
+            guard.insert(path_id, (udp_rx_datagrams, now));
+            Some(now)
+        }
+        Some((_, prev_time)) => Some(prev_time),
+        None if udp_rx_datagrams > 0 => {
+            guard.insert(path_id, (udp_rx_datagrams, now));
+            Some(now)
+        }
+        None => None,
+    }
+}
+
 fn map_connection_error(err: &ConnectionError) -> CloseReason {
     match err {
         ConnectionError::ApplicationClosed(close) => CloseReason::RemoteClose {
@@ -400,5 +475,35 @@ fn map_connection_error(err: &ConnectionError) -> CloseReason {
         },
         ConnectionError::TimedOut => CloseReason::IdleTimeout,
         other => CloseReason::TransportError(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_rx_activity_advances_only_when_rx_increases() {
+        let table = RwLock::new(BTreeMap::new());
+        let p0 = PathId::new(0);
+
+        assert_eq!(
+            record_rx_activity(&table, p0, 0, Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            record_rx_activity(&table, p0, 5, Duration::from_secs(2)),
+            Some(Duration::from_secs(2))
+        );
+        // Silence: counter unchanged -> timestamp stays frozen at 2s.
+        assert_eq!(
+            record_rx_activity(&table, p0, 5, Duration::from_secs(10)),
+            Some(Duration::from_secs(2))
+        );
+        // New datagram arrives -> timestamp advances to 11s.
+        assert_eq!(
+            record_rx_activity(&table, p0, 6, Duration::from_secs(11)),
+            Some(Duration::from_secs(11))
+        );
     }
 }
