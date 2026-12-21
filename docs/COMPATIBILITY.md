@@ -40,7 +40,7 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 | Platform | Interface Discovery (`if-addrs`) | Per-NIC UDP Binding (`socket2`) | Runtime & Tests Status |
 | :--- | :--- | :--- | :--- |
 | **macOS (`aarch64`)** | Enriched via `networksetup -listallhardwareports` & `ifconfig -a` (real `Wifi`/`Ethernet`/`Usb`/`Cellular`, `expensive`/`constrained` → `Metered`, `Bluetooth PAN`/tether classified metered, `status: active`/`inactive`). *Note:* macOS 27.3 lacks built-in Samsung RNDIS USB tethering (`0x04e8:0x6864`) and omits Bluetooth PAN from *Add Service*. | `IP_BOUND_IF` | **Verified** (all unit, integration, hardening tests, examples, loopback benchmarks, real WAN STUN egress, and live single-NIC Wi-Fi roaming handoff on macOS 27.3 / Apple M4). |
-| **Linux (`x86_64` / `aarch64`)** | Supported (`eth*`/`enp*`/`wlan*`/`wwan*`/`usb*`/`lo*`) | `SO_BINDTODEVICE` | **API-targeted; CI workflow configured (`.github/workflows/ci.yml`).** Requires Linux/root to execute `scripts/netns_lab.sh`. |
+| **Linux (`x86_64` / `aarch64`)** | Supported (`eth*`/`enp*`/`wlan*`/`wwan*`/`usb*`/`lo*`) | `SO_BINDTODEVICE` | **`aarch64` Verified** (full workspace tests warning-free, `SO_BINDTODEVICE` on dual `veth`, `tc netem` profiles, and `ip link down` failover inside Docker Desktop `Linux 6.10.14-linuxkit aarch64`). `x86_64` CI configured in `.github/workflows/ci.yml`. |
 | **Windows** | Supported (`if-addrs` baseline) | `IP_UNICAST_IF` | **API-targeted; untested** (not yet compiled or runtime-tested on Windows runners). |
 
 ---
@@ -51,7 +51,7 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 | :--- | :--- | :--- |
 | Loopback `lo0` live QUIC migration | **Tested & Benchmarked** | `phase3_migration.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
 | Simulated delay / jitter / loss / blackhole (`hodion::sim`) | **Tested & Benchmarked** | `phase2_network.rs`–`phase5_hardening.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
-| Linux `ip netns` + dual `veth` + `tc netem` | **Script implemented (`bash -n` verified); unexecuted** | [scripts/netns_lab.sh](../scripts/netns_lab.sh) |
+| Linux `ip netns` + dual `veth` + `tc netem` + `ip link down` | **Tested & Benchmarked (`Linux 6.10.14-linuxkit aarch64`)** | [scripts/run_netns_validation.sh](../scripts/run_netns_validation.sh), [BENCHMARKS.md](BENCHMARKS.md) |
 | Physical single-NIC Wi-Fi roaming (`en0`: Android hotspot ↔ Home Wi-Fi) | **Tested on real hardware (`0.55 s` IP / `0.80 s` STUN)** | `examples/physical_dual_nic.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
 | Physical simultaneous dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G) | **Pending (pre-`1.0` gate; needs 2nd macOS-supported NIC)** | [ROADMAP.md](../ROADMAP.md) |
 | Independent third-party cryptographic audit | **Pending (pre-`1.0` gate)** | [SECURITY.md](../SECURITY.md) |

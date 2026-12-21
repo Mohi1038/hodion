@@ -130,10 +130,42 @@ Observed `InterfaceWatcher` transition sequence during the live handoff:
 
 ---
 
-## 5. Honest Engineering Takeaways & Known Limitations
+## 5. Real Linux Kernel `netns` + `tc netem` Dual-`veth` Validation
+
+> **Environment label:** Real Linux kernel networking stack via Docker Desktop
+> `28.5.1` (`Linux 6.10.14-linuxkit aarch64`, `rustc 1.100.1`), running
+> `./scripts/run_netns_validation.sh` across isolated namespaces `hodion-a`
+> (`veth-a0: 10.200.0.2/24`, `veth-a1: 10.200.1.2/24`) and `hodion-b`
+> (`veth-b0: 10.200.0.1/24`, `veth-b1: 10.200.1.1/24`). All workspace unit,
+> integration, hardening, and doc tests passed natively on Linux with zero
+> warnings, and `SO_BINDTODEVICE` succeeded on both `veth-a0` and `veth-a1`.
+
+### 5.1 `tc netem` Profiles (`symmetric`, `asymmetric`, `lossy`)
+
+| Profile | Kernel `tc netem` Rules | Observed SRTT / Loss | Scheduler Directive | Measured Result |
+| :--- | :--- | :--- | :--- | :--- |
+| `symmetric` | `veth-a0/b0`: 10ms±2ms 50mbit; `veth-a1/b1`: 12ms±2ms 50mbit | `p0`: 24.89 ms (0%); `p1`: 37.61 ms (0%) | `Interactive` → `Pin(0)`; `Bulk` → `Aggregate([0, 1])` | `2.00 MiB` echo in `572.83 ms` (`3.49 MiB/s`) |
+| `asymmetric` | `veth-a0/b0`: 8ms±1ms 100mbit; `veth-a1/b1`: 80ms±10ms 15mbit | `p0`: 20.17 ms (0%); `p1`: 108.86 ms (0%) | `Interactive` → `Pin(0)`; `Bulk` → `Pin(0)` | `0.50 MiB` echo in `347.01 ms` (`1.44 MiB/s`) |
+| `lossy` (single-path, 1-way) | `veth-a0/b0`: 20ms±5ms 10% loss | `20` msgs, 25ms spacing | Single-path `Node` | `p50=23.93 ms`, `p95=30.23 ms`, `p99=30.23 ms` (`1.26×`) |
+| `lossy` (redundant, 1-way) | `p0`: 20ms±5ms 10% loss; `p1`: 25ms±5ms 0% loss | `p0`: `Degraded` (`3/23`, `13.0%`); `p1`: `Active` (`0%`) | `Redundant` across `[0, 1]` | `p50=27.04 ms`, `p95=30.05 ms`, `p99=30.05 ms` (`1.11×`) |
+
+*(Note: With 20 messages at 10% loss and 25 ms spacing, both one-way runs stayed tight — `1.26×` vs `1.11×` — and `p0` was accurately flagged `Degraded` while `p1` remained `Active`. Larger sample counts or higher burst loss are needed to stress worst-case RTO amplification under kernel `netem`.)*
+
+### 5.2 Real `ip link set veth-a0 down` Failover Comparison
+
+| Mode | Trigger | Observed Sequence | Recovery Time | Session Continuity |
+| :--- | :--- | :--- | ---: | :--- |
+| Autonomous Multipath (`MultipathNode::connect_managed`) | `ip link set veth-a0 down` | `p0`: `Active → Suspect → Failed → PathClosed(0)`; `p1`: stayed `Active` (`44.17 ms`, `0%` loss) | **789.93 ms** | Same `SessionId`, stream survived |
+| Single-Path Outage Recovery (`Node::connect_peer_with_recovery`) | `ip link set veth-a0 down` | `Active → Recovering → Recovered` onto `10.200.1.1:4545` | **3,645.79 ms** | Same `SessionId`, new stream echoed |
+
+*(Multipath autonomous failover completed **4.6× faster** than single-path outage recovery on the same kernel link-down event because the surviving `veth-a1` path was already open and validated.)*
+
+---
+
+## 6. Honest Engineering Takeaways & Known Limitations
 
 1. **Control-plane overhead is negligible:** Path health evaluation (`5.3 ns`), registry updates (`15.4 ns`), deduplication (`48.7 ns`), and 2–16 path scheduling (`25.8–374.4 ns`) are orders of magnitude below network RTTs.
 2. **Single-path raw loopback throughput favors `quinn`:** Over a single clean loopback path, `noq` multipath framing delivered **178.7 MiB/s vs. 189.6 MiB/s** (~5.7% lower). Multipath should **not** be enabled unconditionally for single-interface loopback/LAN workloads that don't need it.
 3. **Asymmetric throughput is dominated by initial congestion window and RTT:** Pinning `256 KiB` onto the `10ms` path avoided the `80ms` path, preventing cross-path reorder stalls. True multi-NIC bandwidth aggregation benchmarks require Linux `netns` + `tc netem` (`scripts/netns_lab.sh`) or two physical links.
 4. **Live migration is sub-millisecond on loopback; outage recovery tracks idle timeout:** RFC 9000 socket rebind completed in `0.27 ms` median. Total blackhole recovery completed in `304.43 ms` median — only `~4.4 ms` above the configured `300 ms` idle timeout.
-5. **Not yet measured:** Simultaneous physical dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G), Linux `netns` + `tc netem` execution (`scripts/netns_lab.sh`), CPU/RSS memory profiling under sustained multi-session load, and comparisons against external stacks (e.g., MPTCP, Iroh).
+5. **Not yet measured:** Simultaneous physical dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G), bare-metal Linux x86_64/multi-NIC runs outside Docker `netns`, CPU/RSS memory profiling under sustained multi-session load, and comparisons against external stacks (e.g., MPTCP, Iroh).
