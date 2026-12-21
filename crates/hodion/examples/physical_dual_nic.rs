@@ -8,6 +8,9 @@
 //!   two real local NIC IPv4 addresses, but traffic between two local IPs on
 //!   the same host may be shortcut by the OS kernel rather than traversing
 //!   external links. Use `--stun` to verify independent physical WAN egress.
+//! - `--roam-stun [secs]` validates a single-NIC live Wi-Fi handoff (e.g.,
+//!   Home Wi-Fi -> phone hotspot) via `InterfaceWatcher` and `IP_BOUND_IF`
+//!   STUN probes. This is distinct from simultaneous dual-NIC validation.
 //!
 //! Usage:
 //! ```text
@@ -15,27 +18,34 @@
 //! cargo run -p hodion --example physical_dual_nic --offline -- --stun
 //! cargo run -p hodion --example physical_dual_nic --offline -- --stun stun.l.google.com:19302
 //! cargo run -p hodion --example physical_dual_nic --offline -- --watch-roaming 15
+//! cargo run -p hodion --example physical_dual_nic --offline -- --roam-stun 90
 //! ```
 
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 use hodion::{
-    InterfaceKind, InterfaceOperationalState, InterfaceWatcher, Keypair, MultipathNode,
-    MultipathPathStatus, NetworkInterface, Node, PathId, SessionEvent, StreamIntent,
+    InterfaceEvent, InterfaceKind, InterfaceOperationalState, InterfaceWatcher, Keypair,
+    MultipathNode, MultipathPathStatus, NetworkInterface, Node, PathId, SessionEvent, StreamIntent,
     bind_udp_to_interface, discover_interfaces, discover_reflexive_addr,
     interface_cost_to_path_cost,
 };
 use tokio::net::UdpSocket;
 
 const DEFAULT_STUN_SERVER: &str = "stun.l.google.com:19302";
+const DEFAULT_ROAM_STUN_SECS: u64 = 90;
 const STUN_TIMEOUT: Duration = Duration::from_secs(3);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const ROAM_STUN_RETRIES: u32 = 10;
+const ROAM_STUN_RETRY_DELAY: Duration = Duration::from_millis(500);
+const ROAM_STUN_PER_TRY_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct CliOptions {
     stun_server: Option<String>,
     watch_secs: Option<u64>,
+    roam_stun_secs: Option<u64>,
 }
 
 struct NicCandidate {
@@ -46,6 +56,7 @@ struct NicCandidate {
 fn parse_args() -> Result<CliOptions, String> {
     let mut stun_server = None;
     let mut watch_secs = None;
+    let mut roam_stun_secs = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -70,9 +81,25 @@ fn parse_args() -> Result<CliOptions, String> {
                 watch_secs = Some(secs);
                 i += 1;
             }
+            "--roam-stun" => {
+                if let Some(next) = args.get(i + 1)
+                    && !next.starts_with("--")
+                {
+                    let secs = next
+                        .parse::<u64>()
+                        .map_err(|err| format!("invalid --roam-stun value '{next}': {err}"))?;
+                    if secs == 0 {
+                        return Err(String::from("--roam-stun <secs> must be > 0"));
+                    }
+                    roam_stun_secs = Some(secs);
+                    i += 1;
+                } else {
+                    roam_stun_secs = Some(DEFAULT_ROAM_STUN_SECS);
+                }
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: physical_dual_nic [--stun [host:port]] [--watch-roaming <secs>]"
+                    "Usage: physical_dual_nic [--stun [host:port]] [--watch-roaming <secs>] [--roam-stun [secs]]"
                 );
                 std::process::exit(0);
             }
@@ -85,6 +112,7 @@ fn parse_args() -> Result<CliOptions, String> {
     Ok(CliOptions {
         stun_server,
         watch_secs,
+        roam_stun_secs,
     })
 }
 
@@ -470,6 +498,200 @@ async fn run_watch_roaming(secs: u64) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+fn event_touches_interface(event: &InterfaceEvent, target: &str) -> bool {
+    match event {
+        InterfaceEvent::Added(iface) => iface.name == target,
+        InterfaceEvent::Removed { name }
+        | InterfaceEvent::AddressesChanged { name, .. }
+        | InterfaceEvent::StateChanged { name, .. } => name == target,
+    }
+}
+
+async fn probe_roamed_uplink(
+    roamed: &NicCandidate,
+    stun_addr: SocketAddr,
+) -> Result<(SocketAddr, Duration), Box<dyn std::error::Error>> {
+    let bind_addr = SocketAddr::V4(SocketAddrV4::new(roamed.ipv4, 0));
+    let node = Node::builder()
+        .bind_interface(roamed.iface.clone(), bind_addr)
+        .build()?;
+    println!(
+        "  [OK]   Node::bind_interface succeeded on {} ({})",
+        roamed.iface.name, roamed.ipv4
+    );
+    node.close();
+    let _ = std::io::stdout().flush();
+
+    let mut last_err: Option<String> = None;
+    for attempt in 1..=ROAM_STUN_RETRIES {
+        match bind_udp_to_interface(&roamed.iface, bind_addr) {
+            Ok(std_sock) => match UdpSocket::from_std(std_sock) {
+                Ok(sock) => {
+                    let started = Instant::now();
+                    match discover_reflexive_addr(&sock, stun_addr, ROAM_STUN_PER_TRY_TIMEOUT).await
+                    {
+                        Ok(reflexive) => return Ok((reflexive, started.elapsed())),
+                        Err(err) => last_err = Some(err.to_string()),
+                    }
+                }
+                Err(err) => last_err = Some(err.to_string()),
+            },
+            Err(err) => last_err = Some(err.to_string()),
+        }
+        println!(
+            "  [RETRY {attempt}/{ROAM_STUN_RETRIES}] STUN probe on {} failed: {}",
+            roamed.iface.name,
+            last_err.as_deref().unwrap_or("unknown error")
+        );
+        let _ = std::io::stdout().flush();
+        if attempt < ROAM_STUN_RETRIES {
+            tokio::time::sleep(ROAM_STUN_RETRY_DELAY).await;
+        }
+    }
+
+    Err(format!(
+        "STUN probe on roamed interface {} ({}) failed after {ROAM_STUN_RETRIES} retries: {}",
+        roamed.iface.name,
+        roamed.ipv4,
+        last_err.unwrap_or_else(|| String::from("unknown error"))
+    )
+    .into())
+}
+
+fn report_roam_result(
+    base_reflexive: SocketAddr,
+    roamed: &NicCandidate,
+    new_reflexive: SocketAddr,
+    stun_rtt: Duration,
+    ip_ready: Option<Duration>,
+    total_roam: Option<Duration>,
+) {
+    println!(
+        "  ROAMED:      {} kind={:?} cost={:?} state={:?} local={} reflexive={new_reflexive} rtt={:.2}ms",
+        roamed.iface.name,
+        roamed.iface.kind,
+        roamed.iface.cost,
+        roamed.iface.state,
+        roamed.ipv4,
+        stun_rtt.as_secs_f64() * 1000.0
+    );
+    if new_reflexive.ip() == base_reflexive.ip() {
+        println!(
+            "  => NOTE: reflexive public IP remained {} across handoff.",
+            new_reflexive.ip()
+        );
+    } else {
+        println!(
+            "  => CONFIRMED distinct physical uplink across Wi-Fi roaming! ({} -> {})",
+            base_reflexive.ip(),
+            new_reflexive.ip()
+        );
+    }
+    if let Some(d) = ip_ready {
+        println!("  ip_convergence={:.2}s", d.as_secs_f64());
+    }
+    if let Some(d) = total_roam {
+        println!("  roam_to_stun_ready={:.2}s", d.as_secs_f64());
+    }
+    let _ = std::io::stdout().flush();
+}
+
+async fn run_roam_stun(
+    candidates: &[NicCandidate],
+    stun_server: &str,
+    secs: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    println!("\n=== Live Single-NIC Wi-Fi Roaming Validation (--roam-stun {secs}s) ===");
+    println!(
+        "  (Single-NIC handoff test; distinct from simultaneous dual-NIC validation.)"
+    );
+    let Some(base) = candidates.first() else {
+        return Err(String::from("no active physical IPv4 interface found for --roam-stun").into());
+    };
+
+    let stun_addr = tokio::net::lookup_host(stun_server)
+        .await?
+        .find(SocketAddr::is_ipv4)
+        .ok_or_else(|| format!("failed to resolve IPv4 address for STUN server '{stun_server}'"))?;
+
+    let base_bind = SocketAddr::V4(SocketAddrV4::new(base.ipv4, 0));
+    let base_sock = UdpSocket::from_std(bind_udp_to_interface(&base.iface, base_bind)?)?;
+    let base_started = Instant::now();
+    let base_reflexive = discover_reflexive_addr(&base_sock, stun_addr, STUN_TIMEOUT).await?;
+    let base_rtt = base_started.elapsed();
+
+    println!(
+        "  STUN server: {stun_server} -> {stun_addr}\n  BASELINE:    {} kind={:?} cost={:?} state={:?} local={} reflexive={base_reflexive} rtt={:.2}ms",
+        base.iface.name,
+        base.iface.kind,
+        base.iface.cost,
+        base.iface.state,
+        base.ipv4,
+        base_rtt.as_secs_f64() * 1000.0
+    );
+    let _ = std::io::stdout().flush();
+
+    let watcher = InterfaceWatcher::start(WATCH_POLL_INTERVAL)?;
+    let mut rx = watcher.subscribe();
+    let watch_started = Instant::now();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    let mut roam_started: Option<Instant> = None;
+
+    println!(
+        "READY: switch Wi-Fi to another network (e.g. phone hotspot) within {secs}s..."
+    );
+    let _ = std::io::stdout().flush();
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            println!("  [TIMEOUT] no new physical IPv4 address observed within {secs}s.");
+            let _ = std::io::stdout().flush();
+            return Ok(());
+        }
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Ok(event)) => {
+                println!(
+                    "  [t={:6.2}s] {event:?}",
+                    watch_started.elapsed().as_secs_f64()
+                );
+                if roam_started.is_none() && event_touches_interface(&event, &base.iface.name) {
+                    roam_started = Some(Instant::now());
+                }
+                let _ = std::io::stdout().flush();
+            }
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped))) => {
+                println!(
+                    "  [t={:6.2}s] (dropped {skipped} events)",
+                    watch_started.elapsed().as_secs_f64()
+                );
+                let _ = std::io::stdout().flush();
+            }
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) | Err(_) => {
+                println!("  [TIMEOUT] no new physical IPv4 address observed within {secs}s.");
+                let _ = std::io::stdout().flush();
+                return Ok(());
+            }
+        }
+
+        let current_candidates = select_physical_ipv4_candidates(&watcher.snapshot());
+        if let Some(roamed) = current_candidates.iter().find(|c| c.ipv4 != base.ipv4) {
+            let ip_ready = roam_started.as_ref().map(Instant::elapsed);
+            let (new_reflexive, stun_rtt) = probe_roamed_uplink(roamed, stun_addr).await?;
+            let total_roam = roam_started.as_ref().map(Instant::elapsed);
+            report_roam_result(
+                base_reflexive,
+                roamed,
+                new_reflexive,
+                stun_rtt,
+                ip_ready,
+                total_roam,
+            );
+            return Ok(());
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opts = parse_args().map_err(std::io::Error::other)?;
@@ -484,6 +706,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let candidates = select_physical_ipv4_candidates(&interfaces);
+    if let Some(secs) = opts.roam_stun_secs {
+        let server = opts.stun_server.as_deref().unwrap_or(DEFAULT_STUN_SERVER);
+        return run_roam_stun(&candidates, server, secs).await;
+    }
+
     verify_if_bound_sockets(&candidates);
 
     if let Some(stun_server) = opts.stun_server.as_deref() {
