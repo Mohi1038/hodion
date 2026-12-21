@@ -1,14 +1,17 @@
 //! Local HODION node builder and endpoint runtime.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::Arc;
 
-use hodion_core::{EndpointFilterPolicy, Keypair, PeerAuthPolicy, PeerId, SessionId, SessionState};
+use hodion_core::{
+    EndpointFilterPolicy, Keypair, PeerAuthPolicy, PeerId, RecoveryPolicy, SessionId, SessionState,
+};
 use hodion_net::{NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{QuicConfig, QuicEndpoint};
 
 use crate::error::HodionError;
 use crate::locator::PeerLocator;
-use crate::session::Session;
+use crate::session::{RecoveryDriver, Session};
 
 /// Builder for configuring and binding a local [`Node`].
 #[derive(Debug)]
@@ -225,6 +228,75 @@ impl Node {
                 Ok(session) => return Ok(session),
                 Err(err) => {
                     tracing::warn!(
+                        peer_id = %peer_id.short_hex(),
+                        addr = %candidate.addr,
+                        source = ?candidate.source,
+                        error = %err,
+                        "candidate endpoint failed, trying next"
+                    );
+                }
+            }
+        }
+
+        Err(HodionError::NoReachableEndpoints(peer_id))
+    }
+
+    /// Connects via `locator` and `filter`, attaching an automatic
+    /// authenticated recovery driver driven by `recovery`.
+    ///
+    /// Explicit local or remote closes never trigger recovery. Total outages
+    /// (`IdleTimeout` or `TransportError`) transition the logical session
+    /// through `Active -> Recovering -> Active` while pinning the same
+    /// [`PeerId`] and preserving the same [`SessionId`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::NoReachableEndpoints`] if no candidate passes
+    /// `filter` or every permitted candidate fails initial connection.
+    pub async fn connect_peer_with_recovery(
+        &self,
+        peer_id: PeerId,
+        locator: Arc<dyn PeerLocator>,
+        filter: EndpointFilterPolicy,
+        recovery: RecoveryPolicy,
+    ) -> Result<Session, HodionError> {
+        let raw_candidates = locator.resolve(&peer_id).await;
+        let allowed = filter.filter(&raw_candidates);
+        if allowed.is_empty() {
+            tracing::warn!(
+                peer_id = %peer_id.short_hex(),
+                discovered = raw_candidates.len(),
+                "no candidate endpoints permitted by filter policy"
+            );
+            return Err(HodionError::NoReachableEndpoints(peer_id));
+        }
+
+        for candidate in allowed {
+            let session_id = SessionId::generate()?;
+            let mut state = SessionState::Idle;
+            state.transition(SessionState::Connecting)?;
+            match self.endpoint.connect(peer_id, candidate.addr).await {
+                Ok(conn) => {
+                    let local_addr = self.endpoint.local_addr()?;
+                    let driver = RecoveryDriver {
+                        endpoint: self.endpoint.clone(),
+                        local_interface: self.local_interface.clone(),
+                        locator: Arc::clone(&locator),
+                        filter,
+                        policy: recovery,
+                    };
+                    return Session::from_active_connection_with_recovery(
+                        session_id,
+                        local_addr,
+                        self.local_interface.clone(),
+                        conn,
+                        Some(driver),
+                    );
+                }
+                Err(err) => {
+                    let _ = state.transition(SessionState::Closed);
+                    tracing::warn!(
+                        %session_id,
                         peer_id = %peer_id.short_hex(),
                         addr = %candidate.addr,
                         source = ?candidate.source,

@@ -1,28 +1,40 @@
 //! Logical session handle orchestrating lifecycle state, path migration,
-//! and events.
+//! health evaluation, and authenticated outage recovery.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use hodion_core::{
-    CloseReason, ObservedPathMetrics, PathEndpoint, PathId, PathRecord, PathRegistry, PathState,
-    PeerId, SessionEvent, SessionId, SessionState, StreamIntent, TransportCapabilities,
+    CloseReason, EndpointFilterPolicy, ObservedPathMetrics, PathEndpoint, PathHealthConfig, PathId,
+    PathRecord, PathRegistry, PathState, PeerId, RecoveryPolicy, SessionEvent, SessionId,
+    SessionState, StreamIntent, TransportCapabilities,
 };
-use hodion_transport::QuicConnection;
+use hodion_transport::{QuicConnection, QuicEndpoint};
 use tokio::sync::{OnceCell, broadcast, watch};
 use tokio::task::AbortHandle;
 
 use crate::error::HodionError;
+use crate::locator::PeerLocator;
 use crate::stream::BidiStream;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 
+/// Configuration enabling automatic authenticated recovery for a [`Session`].
+#[derive(Clone)]
+pub(crate) struct RecoveryDriver {
+    pub(crate) endpoint: QuicEndpoint,
+    pub(crate) local_interface: Option<String>,
+    pub(crate) locator: Arc<dyn PeerLocator>,
+    pub(crate) filter: EndpointFilterPolicy,
+    pub(crate) policy: RecoveryPolicy,
+}
+
 /// A mutually authenticated logical communication session with a remote peer.
 ///
 /// Cloning a `Session` is cheap (reference-counted handle). When the last
-/// handle is dropped, the internal connection-close watcher task is aborted
+/// handle is dropped, the internal connection watcher task is aborted
 /// immediately so no background tasks leak.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -33,19 +45,21 @@ pub struct Session {
 struct SessionInner {
     id: SessionId,
     remote_peer: PeerId,
-    conn: QuicConnection,
+    conn: RwLock<QuicConnection>,
     local_addr: RwLock<SocketAddr>,
     paths: RwLock<PathRegistry>,
     active_path: RwLock<Option<PathId>>,
     state: watch::Sender<SessionState>,
     events: broadcast::Sender<SessionEvent>,
     close_reason: OnceCell<CloseReason>,
-    watcher_abort: OnceLock<AbortHandle>,
+    watcher_abort: Mutex<Option<AbortHandle>>,
 }
 
 impl Drop for SessionInner {
     fn drop(&mut self) {
-        if let Some(abort) = self.watcher_abort.get() {
+        if let Ok(mut guard) = self.watcher_abort.lock()
+            && let Some(abort) = guard.take()
+        {
             abort.abort();
         }
     }
@@ -57,6 +71,16 @@ impl Session {
         local_addr: SocketAddr,
         local_interface: Option<String>,
         conn: QuicConnection,
+    ) -> Result<Self, HodionError> {
+        Self::from_active_connection_with_recovery(id, local_addr, local_interface, conn, None)
+    }
+
+    pub(crate) fn from_active_connection_with_recovery(
+        id: SessionId,
+        local_addr: SocketAddr,
+        local_interface: Option<String>,
+        conn: QuicConnection,
+        recovery: Option<RecoveryDriver>,
     ) -> Result<Self, HodionError> {
         let mut initial = SessionState::Idle;
         initial.transition(SessionState::Connecting)?;
@@ -80,24 +104,17 @@ impl Session {
         let inner = Arc::new(SessionInner {
             id,
             remote_peer,
-            conn: conn.clone(),
+            conn: RwLock::new(conn.clone()),
             local_addr: RwLock::new(local_addr),
             paths: RwLock::new(registry),
             active_path: RwLock::new(active_path_id),
             state: state_tx,
             events: events_tx,
             close_reason: OnceCell::new(),
-            watcher_abort: OnceLock::new(),
+            watcher_abort: Mutex::new(None),
         });
 
-        let weak = Arc::downgrade(&inner);
-        let watcher = tokio::spawn(async move {
-            let reason = conn.closed().await;
-            if let Some(inner) = weak.upgrade() {
-                inner.mark_closed(reason);
-            }
-        });
-        let _ = inner.watcher_abort.set(watcher.abort_handle());
+        spawn_watcher(&inner, conn, recovery);
 
         tracing::info!(
             session_id = %id,
@@ -127,7 +144,9 @@ impl Session {
     /// Returns the remote socket address of the current transport path.
     #[must_use]
     pub fn remote_addr(&self) -> SocketAddr {
-        self.inner.conn.remote_addr()
+        self.inner
+            .current_conn()
+            .map_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)), |c| c.remote_addr())
     }
 
     /// Returns the local socket address currently bound for this session.
@@ -164,20 +183,62 @@ impl Session {
     /// Returns the honest capability contract of the underlying transport.
     #[must_use]
     pub fn capabilities(&self) -> TransportCapabilities {
-        self.inner.conn.capabilities()
+        self.inner
+            .current_conn()
+            .map_or(hodion_transport::TransportKind::Quic.capabilities(), |c| {
+                c.capabilities()
+            })
     }
 
     /// Returns the transport's current smoothed round-trip time estimate.
     #[must_use]
     pub fn rtt(&self) -> Duration {
-        self.inner.conn.rtt()
+        self.inner
+            .current_conn()
+            .map_or(Duration::ZERO, |c| c.rtt())
     }
 
     /// Reads live observed transport metrics directly from the underlying
     /// connection's ACK/loss counters.
     #[must_use]
     pub fn observed_metrics(&self, now: Duration) -> ObservedPathMetrics {
-        self.inner.conn.observed_metrics(now)
+        self.inner
+            .current_conn()
+            .map_or_else(ObservedPathMetrics::default, |c| c.observed_metrics(now))
+    }
+
+    /// Evaluates live path health against `config` and updates both the
+    /// session's [`PathRegistry`] and [`SessionState`] (`Active <-> Degraded`).
+    ///
+    /// Returns `Some((from, to))` if the active path changed state.
+    #[must_use]
+    pub fn evaluate_health(
+        &self,
+        now: Duration,
+        config: &PathHealthConfig,
+    ) -> Option<(PathState, PathState)> {
+        let active_id = self.active_path_id()?;
+        let observed = self.observed_metrics(now);
+        let transition = self
+            .inner
+            .paths
+            .write()
+            .ok()?
+            .update_observed(active_id, observed, now, config)
+            .ok()
+            .flatten()?;
+
+        match transition.1 {
+            PathState::Degraded | PathState::Suspect => {
+                self.inner.transition_state(SessionState::Degraded);
+            }
+            PathState::Active => {
+                self.inner.transition_state(SessionState::Active);
+            }
+            _ => {}
+        }
+
+        Some(transition)
     }
 
     /// Subscribes to lifecycle events emitted by this session.
@@ -200,7 +261,11 @@ impl Session {
         if self.state().is_terminal() {
             return Err(HodionError::SessionClosed);
         }
-        let (send, recv) = self.inner.conn.open_bi().await?;
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        let (send, recv) = conn.open_bi().await?;
         tracing::debug!(
             session_id = %self.inner.id,
             peer_id = %self.inner.remote_peer.short_hex(),
@@ -217,7 +282,11 @@ impl Session {
     /// Returns [`HodionError::Transport`] if accepting fails or the session
     /// closes.
     pub async fn accept_stream(&self) -> Result<BidiStream, HodionError> {
-        let (send, recv) = self.inner.conn.accept_bi().await?;
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        let (send, recv) = conn.accept_bi().await?;
         tracing::debug!(
             session_id = %self.inner.id,
             peer_id = %self.inner.remote_peer.short_hex(),
@@ -236,7 +305,11 @@ impl Session {
         if self.state().is_terminal() {
             return Err(HodionError::SessionClosed);
         }
-        Ok(self.inner.conn.send_datagram(data)?)
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        Ok(conn.send_datagram(data)?)
     }
 
     /// Receives the next unreliable datagram from the remote peer.
@@ -245,13 +318,19 @@ impl Session {
     ///
     /// Returns [`HodionError::Transport`] if the session closes.
     pub async fn recv_datagram(&self) -> Result<Bytes, HodionError> {
-        Ok(self.inner.conn.recv_datagram().await?)
+        let conn = self
+            .inner
+            .current_conn()
+            .ok_or(HodionError::SessionClosed)?;
+        Ok(conn.recv_datagram().await?)
     }
 
     /// Returns the largest datagram payload currently permitted, if available.
     #[must_use]
     pub fn max_datagram_size(&self) -> Option<usize> {
-        self.inner.conn.max_datagram_size()
+        self.inner
+            .current_conn()
+            .and_then(|c| c.max_datagram_size())
     }
 
     /// Waits until the session reaches [`SessionState::Closed`] and returns
@@ -266,7 +345,12 @@ impl Session {
         if let Some(reason) = self.inner.close_reason.get() {
             return reason.clone();
         }
-        let reason = self.inner.conn.closed().await;
+        let Some(conn) = self.inner.current_conn() else {
+            return CloseReason::LocalClose {
+                reason: String::from("session dropped"),
+            };
+        };
+        let reason = conn.closed().await;
         self.inner.mark_closed(reason.clone());
         reason
     }
@@ -277,7 +361,9 @@ impl Session {
             reason: reason.to_owned(),
         };
         self.inner.mark_closed(close_reason);
-        self.inner.conn.close(0, reason.as_bytes());
+        if let Some(conn) = self.inner.current_conn() {
+            conn.close(0, reason.as_bytes());
+        }
     }
 
     pub(crate) fn record_path_migration(
@@ -286,32 +372,12 @@ impl Session {
         to_local: SocketAddr,
         interface: Option<&str>,
     ) {
-        let remote_addr = self.inner.conn.remote_addr();
+        let remote_addr = self.remote_addr();
         if let Ok(mut guard) = self.inner.local_addr.write() {
             *guard = to_local;
         }
-        let new_id = if let Ok(mut paths) = self.inner.paths.write() {
-            if let Ok(active_guard) = self.inner.active_path.read()
-                && let Some(prev_id) = *active_guard
-            {
-                let _ = paths.transition(prev_id, PathState::Closed);
-            }
-            register_active_path(
-                &mut paths,
-                PathEndpoint {
-                    local_interface: interface.map(str::to_owned),
-                    local_addr: to_local,
-                    remote_addr,
-                },
-            )
-        } else {
-            None
-        };
-        if let Some(id) = new_id
-            && let Ok(mut active_guard) = self.inner.active_path.write()
-        {
-            *active_guard = Some(id);
-        }
+        self.inner
+            .replace_active_path(to_local, remote_addr, interface, PathState::Closed);
 
         tracing::info!(
             session_id = %self.inner.id,
@@ -331,6 +397,68 @@ impl Session {
 }
 
 impl SessionInner {
+    fn current_conn(&self) -> Option<QuicConnection> {
+        self.conn.read().ok().map(|guard| guard.clone())
+    }
+
+    fn transition_state(&self, next: SessionState) -> bool {
+        let mut transitioned = None;
+        self.state.send_if_modified(|current| {
+            let from = *current;
+            if current.transition(next).is_ok() {
+                transitioned = Some((from, next));
+                true
+            } else {
+                false
+            }
+        });
+
+        if let Some((from, to)) = transitioned {
+            tracing::info!(
+                session_id = %self.id,
+                peer_id = %self.remote_peer.short_hex(),
+                %from,
+                %to,
+                "session state changed"
+            );
+            let _ = self.events.send(SessionEvent::StateChanged { from, to });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn replace_active_path(
+        &self,
+        new_local: SocketAddr,
+        new_remote: SocketAddr,
+        interface: Option<&str>,
+        prev_target: PathState,
+    ) {
+        let new_id = if let Ok(mut paths) = self.paths.write() {
+            if let Ok(active_guard) = self.active_path.read()
+                && let Some(prev_id) = *active_guard
+            {
+                let _ = paths.transition(prev_id, prev_target);
+            }
+            register_active_path(
+                &mut paths,
+                PathEndpoint {
+                    local_interface: interface.map(str::to_owned),
+                    local_addr: new_local,
+                    remote_addr: new_remote,
+                },
+            )
+        } else {
+            None
+        };
+        if let Some(id) = new_id
+            && let Ok(mut active_guard) = self.active_path.write()
+        {
+            *active_guard = Some(id);
+        }
+    }
+
     fn mark_closed(&self, reason: CloseReason) {
         let _ = self.close_reason.set(reason.clone());
 
@@ -357,6 +485,133 @@ impl SessionInner {
             let _ = self.events.send(SessionEvent::StateChanged { from, to });
             let _ = self.events.send(SessionEvent::Closed { reason });
         }
+    }
+
+    async fn run_recovery(self: &Arc<Self>, driver: RecoveryDriver) {
+        if self.state.borrow().is_terminal() {
+            return;
+        }
+        self.transition_state(SessionState::Recovering);
+        if let Ok(mut paths) = self.paths.write()
+            && let Ok(active_guard) = self.active_path.read()
+            && let Some(prev_id) = *active_guard
+        {
+            let _ = paths.transition(prev_id, PathState::Failed);
+        }
+
+        let started = Instant::now();
+        let mut attempts_done = 0_u32;
+
+        for attempt in 1..=driver.policy.max_attempts {
+            if self.state.borrow().is_terminal() {
+                return;
+            }
+            if !driver.policy.can_retry(attempt, started.elapsed()) {
+                break;
+            }
+            if attempt > 1
+                && let Some(delay) = driver.policy.backoff_for_attempt(attempt)
+            {
+                tokio::time::sleep(delay).await;
+                if self.state.borrow().is_terminal() {
+                    return;
+                }
+            }
+
+            attempts_done = attempt;
+            let raw_candidates = driver.locator.resolve(&self.remote_peer).await;
+            let candidates = driver.filter.filter(&raw_candidates);
+
+            for candidate in candidates {
+                if self.state.borrow().is_terminal() {
+                    return;
+                }
+                tracing::info!(
+                    session_id = %self.id,
+                    peer_id = %self.remote_peer.short_hex(),
+                    attempt,
+                    candidate = %candidate.addr,
+                    "attempting authenticated session recovery"
+                );
+                if let Ok(new_conn) = driver
+                    .endpoint
+                    .connect(self.remote_peer, candidate.addr)
+                    .await
+                {
+                    if self.state.borrow().is_terminal() {
+                        new_conn.close(0, b"session closed during recovery");
+                        return;
+                    }
+                    let new_local = driver
+                        .endpoint
+                        .local_addr()
+                        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+                    let new_remote = new_conn.remote_addr();
+                    if let Ok(mut guard) = self.conn.write() {
+                        *guard = new_conn.clone();
+                    }
+                    if let Ok(mut guard) = self.local_addr.write() {
+                        *guard = new_local;
+                    }
+                    self.replace_active_path(
+                        new_local,
+                        new_remote,
+                        driver.local_interface.as_deref(),
+                        PathState::Failed,
+                    );
+                    self.transition_state(SessionState::Active);
+                    let _ = self.events.send(SessionEvent::Recovered {
+                        attempt,
+                        remote_addr: new_remote,
+                    });
+                    tracing::info!(
+                        session_id = %self.id,
+                        peer_id = %self.remote_peer.short_hex(),
+                        attempt,
+                        %new_remote,
+                        "session recovered"
+                    );
+                    spawn_watcher(self, new_conn, Some(driver));
+                    return;
+                }
+            }
+        }
+
+        self.mark_closed(CloseReason::TransportError(format!(
+            "recovery exhausted after {attempts_done} attempts"
+        )));
+    }
+}
+
+fn spawn_watcher(
+    inner: &Arc<SessionInner>,
+    conn: QuicConnection,
+    recovery: Option<RecoveryDriver>,
+) {
+    let weak: Weak<SessionInner> = Arc::downgrade(inner);
+    let task = tokio::spawn(async move {
+        let reason = conn.closed().await;
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        if inner.state.borrow().is_terminal() {
+            return;
+        }
+        let recoverable = matches!(
+            reason,
+            CloseReason::IdleTimeout | CloseReason::TransportError(_)
+        );
+        if recoverable
+            && let Some(driver) = recovery
+            && driver.policy.enabled
+        {
+            inner.run_recovery(driver).await;
+        } else {
+            inner.mark_closed(reason);
+        }
+    });
+    if let Ok(mut guard) = inner.watcher_abort.lock() {
+        *guard = Some(task.abort_handle());
     }
 }
 

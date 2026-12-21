@@ -37,11 +37,12 @@ mod stream;
 pub use error::HodionError;
 pub use hodion_core::{
     CandidateEndpoint, CloseReason, DEFAULT_MAX_PATHS_PER_SESSION, EndpointFilterPolicy,
-    EndpointSource, EstimatedPathMetrics, IdentityError, InvalidStateTransition, Keypair,
-    ObservedPathMetrics, PathEndpoint, PathHealthConfig, PathId, PathRecord, PathRegistry,
-    PathRegistryError, PathState, PeerAuthPolicy, PeerId, PeerIdParseError, ProbeBudget,
-    ProbePolicy, SessionEvent, SessionId, SessionState, StaticPeerLocator, StreamIntent,
-    TransportCapabilities, evaluate_path_health, next_probe_delay,
+    EndpointSource, EstimatedPathMetrics, FailoverConfig, FailoverDecision, IdentityError,
+    InvalidStateTransition, Keypair, ObservedPathMetrics, PathEndpoint, PathHealthConfig, PathId,
+    PathRecord, PathRegistry, PathRegistryError, PathState, PeerAuthPolicy, PeerId,
+    PeerIdParseError, ProbeBudget, ProbePolicy, RecoveryPolicy, SessionEvent, SessionId,
+    SessionState, StaticPeerLocator, StreamIntent, TransportCapabilities, evaluate_path_health,
+    next_probe_delay, select_failover_action,
 };
 pub use hodion_net::{
     InterfaceCost, InterfaceEvent, InterfaceKind, InterfaceOperationalState, InterfaceWatcher,
