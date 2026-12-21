@@ -1,0 +1,132 @@
+# Roadmap
+
+HODION is developed incrementally. Every phase must deliver real, testable, inspectable engineering output before advancing. Features track explicit maturity stages:
+
+`Planned` → `Designed` → `Implemented` → `Tested` → `Benchmarked` → `Production-ready`.
+
+---
+
+## Phase 0 — Research, Architecture & Workspace Foundation *(Completed)*
+
+**Deliverables:**
+- `README.md`, `ARCHITECTURE.md`, `RESEARCH.md`, `ROADMAP.md`, `THREAT_MODEL.md`.
+- Architecture Decision Records in `docs/adr/` (`0001`–`0004`).
+- Dual `MIT OR Apache-2.0` licensing, `.gitignore`, `rustfmt.toml`.
+- Lean 4-crate Cargo workspace (`hodion-core`, `hodion-net`, `hodion-transport`, `hodion`) with strict lints and zero fake I/O stubs.
+- Implemented & unit-tested Phase 0 foundations: `PeerId`, `SessionId`, `SessionState` FSM, `PathId`, `PathState` FSM, `StreamIntent`, `TransportCapabilities`, `TransportKind`, and passive interface descriptor enums.
+
+**Exit Criteria:**
+- All Phase 0 decisions approved.
+- Docs and code maturity labels match exactly.
+- `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` all pass with zero warnings.
+- **Gate:** Pause for maintainer review before starting Phase 1.
+
+---
+
+## Phase 1 — Real Authenticated Logical Session (Single Path) *(Implemented & Tested — Pending Review)*
+
+**Deliverables:**
+- Ed25519 keypair generation, persistence helpers, and mutual peer authentication inside QUIC TLS 1.3 (RFC 7250 Raw Public Key / pinned self-signed Ed25519 cert; [ADR-0002](docs/adr/0002-peer-identity-and-auth.md)).
+- Mainline `quinn` transport adapter inside `hodion-transport` ([ADR-0001](docs/adr/0001-transport-strategy.md)).
+- Async Tokio session orchestration inside `hodion` wiring `SessionState` transitions to real transport lifecycle events.
+- Bidirectional ordered streams + unreliable datagrams.
+- Structured `tracing` observability keyed by `session_id` and `peer_id.short_hex()`.
+- Integration tests covering two-peer session setup, concurrent streams, datagrams, wrong-`PeerId` rejection, and clean shutdown.
+
+**Exit Criteria:**
+- Two peers establish a mutually authenticated session solely by `PeerId` over loopback/LAN.
+- Spoofed/untrusted keys are rejected during handshake.
+- No leaked background tasks or hung futures on abrupt/graceful close.
+
+---
+
+## Phase 2 — Multi-Interface Network Awareness & Telemetry *(Next)*
+
+**Deliverables:**
+- OS interface enumeration and live link-change watchers in `hodion-net` (macOS + Linux initially; Windows abstraction boundary documented).
+- Per-interface UDP socket binding (`IP_BOUND_IF` on macOS, `SO_BINDTODEVICE` + source-routing notes on Linux).
+- Pluggable `PeerLocator` trait (direct IP / LAN implementation; [ADR-0004](docs/adr/0004-initial-topology-scope.md)).
+- Path registry + observed transport metric ingestion (RTT, RTT variance, loss, cwnd, bytes in flight) separated from estimated metrics.
+- Rate-limited, anti-amplification-compliant active probing for candidate/standby paths.
+- Deterministic in-process packet-impairment test harness (delay, jitter, loss, reordering, blackhole) for fast cross-platform testing on macOS and CI.
+- **Time-boxed Multipath QUIC evaluation spike:** compare `noq` vs. `tquic` on draft compliance, per-path metric visibility, custom scheduler hookability, Tokio ergonomics, build footprint, and maintenance velocity. Record outcome as a new ADR before Phase 4.
+
+**Exit Criteria:**
+- Dynamic OS interface add/remove/IP changes are observed live without restart.
+- Path health FSM transitions accurately under both deterministic simulated impairment and real interface events.
+- Written `noq` vs. `tquic` ADR completed.
+
+---
+
+## Phase 3 — Path Failure Detection, Migration & Session Continuity
+
+**Deliverables:**
+- Fast path failure detection with hysteresis to prevent flapping.
+- Active-to-standby path switching and QUIC connection migration over real interface transitions.
+- Authenticated session recovery/resumption after brief total outage.
+- Clear differentiation in events and docs between seamless migration (`Quic`/`MultipathQuic`) and reconnect-only recovery (`TcpTls`, if/when added).
+
+**Exit Criteria:**
+- Active logical session survives real physical Wi-Fi ↔ Ethernet / USB-tether transitions on macOS/Linux *and* automated Linux `netns` link-down tests.
+- Measured recovery times recorded; zero silent stream corruption or duplication.
+
+---
+
+## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling
+
+**Deliverables:**
+- Selected Multipath QUIC backend (`noq` or `tquic` per Phase 2/3 ADR) integrated behind `hodion-transport`.
+- Concurrent multi-path transmission with per-path congestion awareness.
+- Public `StreamIntent` API wired to pure sans-I/O scheduler policies in `hodion-core`:
+  - `PrimaryBackup`
+  - `MinRtt`
+  - `Redundant` (for `StreamIntent::Redundant`)
+  - Asymmetric HoL-avoiding scheduler (BLEST/ECF-inspired)
+- Interface cost enforcement (`Background` avoids `Metered` when unmetered paths exist).
+
+**Exit Criteria:**
+- Verified simultaneous packet transmission across ≥ 2 distinct interfaces/veth pairs.
+- Under single-path loss spikes, `Redundant` demonstrably lowers tail latency vs. single-path.
+- Under metered-cost policy, `Background` traffic stays off metered links while unmetered paths remain healthy.
+
+---
+
+## Phase 5 — Performance, Reliability Benchmarks & Hardening
+
+**Deliverables:**
+- Reproducible Criterion + Linux `netns` / `tc netem` benchmark suite measuring:
+  - Single-path throughput vs. multipath throughput
+  - End-to-end latency & tail latency (p50 / p95 / p99)
+  - Packet loss & asymmetric RTT/bandwidth performance
+  - Path failover & outage recovery time
+  - CPU & memory consumption
+  - Connection establishment latency
+- Honest comparison against mainline single-path QUIC (`quinn`) and baseline `MinRtt` — explicitly documenting workloads where multipath is **slower** than single-path.
+- Adversarial testing & `cargo-fuzz` targets covering control framing, FSM transitions, handshake floods, and path-churn floods.
+
+**Exit Criteria:**
+- Published reproducible methodology, hardware/OS environment specs, and raw results (zero benchmark theatre).
+- All high-severity fuzz/stress issues resolved.
+
+---
+
+## Phase 6 — Stabilized Public API & Open-Source Release
+
+**Deliverables:**
+- Stabilized `v0.x` public Rust API surface and SemVer policy.
+- Complete rustdoc guides, migration/interop notes, and runnable examples (`examples/`).
+- Configuration schema, key-rotation/storage guidance, and security reporting policy (`SECURITY.md`).
+- Release tagging and crates.io publication readiness.
+
+**Exit Criteria:**
+- Independent developer can integrate HODION solely from documentation and examples.
+
+---
+
+## Testing Strategy Across Environments
+
+Every test suite must explicitly label whether it uses simulated or real networks:
+
+1. **Deterministic Unit & Simulation Tests (macOS / Linux / CI):** Pure sans-I/O FSMs, scheduler policies, and in-process packet impairment (delay, jitter, loss, asymmetry, blackholes).
+2. **Linux Network Namespace Tests (`netns` + `veth` + `tc netem`):** Multi-interface routing, source binding, link up/down events, asymmetric RTT/bandwidth/loss, reproducible in Linux CI / Lima / Docker.
+3. **Physical Multi-Interface Tests (Phase 3+):** Real Ethernet + Wi-Fi + cellular/USB-tether transitions on hardware, documenting OS, NICs, and observed recovery behavior.
