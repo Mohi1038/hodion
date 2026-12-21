@@ -1,0 +1,20 @@
+[package]
+name = "hodion-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Transport capability contracts and QUIC/Multipath QUIC adapters for HODION."
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+hodion-core.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
