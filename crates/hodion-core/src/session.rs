@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 
 use crate::error::InvalidStateTransition;
 use crate::identity::{IdentityError, encode_hex};
+use crate::path::{PathId, PathState};
 
 const SESSION_ID_LEN: usize = 16;
 
@@ -117,6 +118,27 @@ pub enum SessionEvent {
     Closed {
         /// Cause of session termination.
         reason: CloseReason,
+    },
+    /// A new network path was opened on a multipath session.
+    PathOpened {
+        /// Session-scoped identifier of the newly opened path.
+        path_id: PathId,
+        /// Remote endpoint address associated with the path.
+        remote_addr: SocketAddr,
+    },
+    /// An individual network path was closed without tearing down the session.
+    PathClosed {
+        /// Session-scoped identifier of the closed path.
+        path_id: PathId,
+    },
+    /// A tracked path transitioned between two distinct lifecycle states.
+    PathStateChanged {
+        /// Session-scoped identifier of the path.
+        path_id: PathId,
+        /// Previous path lifecycle state.
+        from: PathState,
+        /// New path lifecycle state.
+        to: PathState,
     },
 }
 

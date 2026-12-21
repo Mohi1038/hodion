@@ -86,6 +86,7 @@ mod intent;
 mod locator;
 mod metrics;
 mod path;
+mod path_manager;
 mod probe;
 mod recovery;
 mod scheduler;
@@ -104,6 +105,9 @@ pub use metrics::{
 pub use path::{
     DEFAULT_MAX_PATHS_PER_SESSION, PathEndpoint, PathId, PathRecord, PathRegistry,
     PathRegistryError, PathState,
+};
+pub use path_manager::{
+    ManagedPathInfo, MultipathStatusHint, PathAction, PathManagerConfig, plan_multipath_actions,
 };
 pub use probe::{ProbeBudget, ProbePolicy, next_probe_delay};
 pub use recovery::RecoveryPolicy;
