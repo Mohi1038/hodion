@@ -40,7 +40,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 2 — Multi-Interface Network Awareness & Telemetry *(Implemented & Tested — Pending Review)*
+## Phase 2 — Multi-Interface Network Awareness & Telemetry *(Completed)*
 
 **Deliverables:**
 - OS interface enumeration and live link-change watchers in `hodion-net` (macOS + Linux initially; Windows abstraction boundary documented).
@@ -58,7 +58,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 3 — Path Failure Detection, Migration & Session Continuity *(Next)*
+## Phase 3 — Path Failure Detection, Migration & Session Continuity *(Implemented & Tested — Loopback/Simulated; Real Multi-NIC Pending)*
 
 **Deliverables:**
 - Fast path failure detection with hysteresis to prevent flapping.
@@ -67,12 +67,12 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 - Clear differentiation in events and docs between seamless migration (`Quic`/`MultipathQuic`) and reconnect-only recovery (`TcpTls`, if/when added).
 
 **Exit Criteria:**
-- Active logical session survives real physical Wi-Fi ↔ Ethernet / USB-tether transitions on macOS/Linux *and* automated Linux `netns` link-down tests.
-- Measured recovery times recorded; zero silent stream corruption or duplication.
+- *Verified (automated):* Active logical session migrates cleanly across fresh OS-interface-pinned loopback sockets (`lo0`) preserving open streams, and recovers with mutual Ed25519 re-authentication after **simulated** blackhole outages (`phase3_migration.rs`).
+- *Still pending on real hardware / Linux CI:* Physical Wi-Fi ↔ Ethernet / USB-tether transitions and automated Linux `netns` link-down tests with measured recovery times.
 
 ---
 
-## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling
+## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling *(Next)*
 
 **Deliverables:**
 - Selected Multipath QUIC backend (`noq` or `tquic` per Phase 2/3 ADR) integrated behind `hodion-transport`.

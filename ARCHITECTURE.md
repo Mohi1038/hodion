@@ -105,10 +105,13 @@ Separates **observed** metrics from **estimated** metrics to prevent feedback lo
 - **Bounded `PathRegistry`:** Deduplicates tuples, enforces `DEFAULT_MAX_PATHS_PER_SESSION = 16`, evaluates health transitions with hysteresis, and cascades `mark_interface_down(name)` transitions to `Failed`.
 - **Simulated impairment harness (`hodion::sim::ImpairmentProxy`):** Deterministic loopback UDP proxy injecting latency, jitter, packet loss, and blackholes for fast cross-platform testing (explicitly distinct from Linux `netns`/`tc netem` and real multi-NIC tests).
 
-### 4.4 Session Manager (`hodion-core` — FSM Tested; `hodion` Phase 1 Orchestration — Tested)
-- Owns `SessionId([u8; 16])`, authenticated remote `PeerId`, `SessionState`, `CloseReason`, and `SessionEvent` broadcasts (`StateChanged`, `Closed`). Bound path sets and multi-path stream registries arrive in Phases 2–4.
-- Phase 1 drives state atomically through `watch::Sender::send_if_modified`, rejecting self-transitions and aborting the weak-referenced close-watcher task immediately when the last `Session` handle drops (zero reference cycles, zero leaked tasks).
-- All transitions are explicit and reject self-transitions (e.g., `Active -> Active`) so every transition represents a real state change suitable for structured `tracing` events.
+### 4.4 Session Manager (`hodion-core` & `hodion` — Tested through Phase 3)
+- Owns `SessionId([u8; 16])`, authenticated remote `PeerId`, `SessionState`, `CloseReason`, per-session `PathRegistry`, and `SessionEvent` broadcasts (`StateChanged`, `PathMigrated`, `Recovered`, `Closed`).
+- Two honest, explicitly separated continuity tiers:
+  1. **Tier 1 — Live QUIC Connection Migration (`Node::migrate_session_to_*`):** Rebinds the underlying `quinn` endpoint to a fresh OS-interface-pinned UDP socket; preserves the active QUIC connection and open `BidiStream`s while emitting `SessionEvent::PathMigrated`.
+  2. **Tier 2 — Authenticated Session Recovery (`Node::connect_peer_with_recovery`):** On total outage (`IdleTimeout` or `TransportError`), transitions `Active → Recovering → Active` using `RecoveryPolicy` capped exponential backoff, re-resolving candidates via `PeerLocator` and re-authenticating the exact pinned `PeerId`. Old streams from the dead transport fail explicitly; new streams open immediately on the same `SessionId`. Explicit `LocalClose` / `RemoteClose` never trigger recovery.
+- `Session::evaluate_health` feeds live observed metrics into `PathRegistry` and synchronizes `SessionState` (`Active ↔ Degraded`).
+- State transitions run atomically through `watch::Sender::send_if_modified`, rejecting self-transitions. Watcher tasks hold `Weak<SessionInner>`, are replaced cleanly on recovery, and abort immediately when the last `Session` handle drops (zero reference cycles, zero leaked tasks).
 
 #### `SessionState` Transition Table *(Implemented & exhaustively tested in `hodion-core`)*
 

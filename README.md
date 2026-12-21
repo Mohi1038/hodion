@@ -4,8 +4,8 @@
 
 Modern devices routinely carry multiple IP-capable interfaces (Ethernet, Wi-Fi, 4G/5G cellular, USB tethering), yet most applications remain tied to a single OS default route and a transient IP/port 4-tuple. When links degrade or switch, applications absorb the failure. HODION aims to provide the missing **multi-interface control plane and intent-driven multipath session layer** above standardized encrypted transports (QUIC and Multipath QUIC).
 
-> **Project status:** Phase 2 — Multi-Interface Network Awareness & Telemetry.
-> Mutual Ed25519 RPK authentication over single-path `quinn`, logical sessions, streams/datagrams, OS interface discovery, dynamic watching, per-NIC UDP socket binding (`socket2`), pluggable `PeerLocator` + endpoint filtering, observed/estimated path health telemetry, rate-limited probing with 3× anti-amplification, a deterministic simulated UDP impairment proxy, and ADR-0005 (`noq` vs. `tquic`) are implemented and tested. Automated migration, session recovery across real interface transitions, and concurrent multipath scheduling remain planned for Phases 3–4. See [ROADMAP.md](ROADMAP.md).
+> **Project status:** Phase 3 — Path Failure Detection, Migration & Session Continuity.
+> Live RFC 9000 QUIC connection migration via OS-interface-pinned socket rebind (preserving open streams), deterministic failover ranking, exponential-backoff authenticated session recovery across simulated blackhole outages (preserving `SessionId` and pinned `PeerId`), mutual Ed25519 RPK TLS 1.3 authentication, OS interface discovery/watching, per-NIC UDP socket binding, and telemetry are implemented and tested. Concurrent multipath (`noq` per [ADR-0005](docs/adr/0005-multipath-quic-backend.md)) and intent-driven scheduling remain planned for Phase 4; Linux `netns` link-down and physical multi-NIC roaming tests remain tracked in [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -59,8 +59,10 @@ HODION tracks every component with explicit maturity stages:
 | QUIC single-path adapter (`quinn`) | `hodion-transport` | Tested | Phase 1–2; `quinn`/`rustls` kept private |
 | Peer authentication (Ed25519 RPK in TLS 1.3) | `hodion-transport` | Tested | RFC 7250 Raw Public Keys; 0-RTT disabled (ADR-0002) |
 | Public async API (`Node`, `Session`, `BidiStream`, datagrams) | `hodion` | Tested | Single-path Phase 1–2 runtime with `tracing` events |
+| Live QUIC socket/interface rebind & path migration (`migrate_session_to_*`) | `hodion-transport` / `hodion` | Tested | Preserves open streams (RFC 9000 `PATH_CHALLENGE`); tested on loopback `lo0` |
+| Failover ranking & `RecoveryPolicy` (`select_failover_action`) | `hodion-core` | Tested | Deterministic ranking + capped exponential backoff |
+| Session health eval & auto authenticated recovery (`connect_peer_with_recovery`) | `hodion` | Tested | `Active → Recovering → Active`; tested with **simulated** blackhole |
 | Multipath QUIC backend (`noq` selected per [ADR-0005](docs/adr/0005-multipath-quic-backend.md)) | `hodion-transport` | Designed | Integration scheduled for Phase 4 (MSRV → 1.89) |
-| Path migration & session recovery | `hodion` | Designed | Phase 3 |
 | Intent-aware multipath scheduler | `hodion-core` | Designed | Phase 4 |
 | Benchmark suite (`netns` / `tc netem`) | `benches/` | Planned | Phase 5 |
 
@@ -103,6 +105,7 @@ cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p hodion --example ping_pong
+cargo run -p hodion --example live_migration
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
