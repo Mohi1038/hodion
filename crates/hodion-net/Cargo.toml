@@ -4,7 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Platform network interface descriptors and future OS multi-homing layer for HODION."
+description = "OS network interface discovery, dynamic watcher, and per-interface UDP socket binding for HODION."
 
 [lints]
 workspace = true
+
+[dependencies]
+if-addrs.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
