@@ -224,8 +224,11 @@ RUST_LOG=hodion=info cargo run -p hodion --example autonomous_multipath
 - **Signed LAN multicast discovery (`LanPeerLocator`):** Announces and verifies 119-byte Ed25519-signed `LanBeacon` datagrams over link-local IPv4 multicast (`239.255.72.79:47901`). Forged or stale beacons are discarded, and background tasks exit automatically on `.stop()` or `Drop`.
 - **RFC 5389 STUN & NAT classification:** `discover_reflexive_addr` and `probe_nat_mapping` query one or two STUN servers (`spawn_local_stun_server` is included for local/self-hosted use) and classify `Direct`, `EndpointIndependent`, `AddressOrPortDependent`, or `Unknown`.
 - **Signed UDP hole punching:** `punch_udp_hole` exchanges Ed25519-signed 140-byte `PunchProbe` packets over a `tokio::net::UdpSocket`. Hand the punched socket straight into `NodeBuilder::udp_socket(sock.into_std()?)` or `MultipathNodeBuilder::udp_socket(sock.into_std()?)` to preserve the NAT mapping for the QUIC handshake.
-- **Symmetric NAT limitation:** `NatMappingBehavior::AddressOrPortDependent` typically cannot be traversed by direct UDP hole punching alone; an optional end-to-end-encrypted relay fallback remains planned.
+- **Encrypted UDP relay fallback (`RelayServer` / `RelayClient`):** For symmetric NATs (`NatMappingBehavior::AddressOrPortDependent`) or strict firewalls where direct hole punching cannot connect, run `RelayServer` on a reachable host and bridge peers via `RelayClient::connect`. Pass `client_relay.tunnel_addr_for(remote_peer).await?` to `connect`, `StaticPeerLocator`, or `PathManager` — peers still authenticate mutually via TLS 1.3 end-to-end, so the relay only forwards opaque encrypted packets and enforces signed registration, sender-address spoof checks, and per-peer rate limits.
+- **Live allow-list rotation (`DynamicAuthPolicy`):** Call `node.auth_policy().allow_peer(peer_id)`, `revoke_peer(&peer_id)`, or `replace(policy)` on a running `Node` or `MultipathNode` to update incoming TLS 1.3 authorization immediately without restarting.
+- **Pluggable `KeyStore`:** Use `FileKeyStore` (`0o600` hex file) or `MacosKeychainStore` (safe `/usr/bin/security` generic-password storage on macOS) behind the `KeyStore` trait.
 
 ```bash
 cargo run -p hodion --example lan_discovery_and_nat
+cargo run -p hodion --example relay_and_live_auth
 ```

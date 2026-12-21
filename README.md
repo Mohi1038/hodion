@@ -74,7 +74,11 @@ HODION tracks every component with explicit maturity stages:
 | Autonomous `PathManager` & `Session` health monitor (`Weak` task handles) | `hodion-core` / `hodion` | Tested | `plan_multipath_actions`, `connect_managed`, `enable_path_manager`, `enable_health_monitor`; real probe-failure `PATH_ABANDON` |
 | macOS native NIC & metered/constrained detection (`networksetup` / `ifconfig`) | `hodion-net` / `hodion` | Tested | Classifies `en*` Wi-Fi/Ethernet/USB/iPhone, detects `expensive`/`constrained` → `PathCost::Metered` & `status: inactive` → `Down` |
 | Ed25519-signed LAN multicast discovery (`LanBeacon`, `LanPeerLocator`) | `hodion-core` / `hodion-net` / `hodion` | Tested | 119-byte signed beacons with replay timestamp window; forged packets ignored; tested on loopback multicast |
-| RFC 5389 STUN codec, NAT mapping probe & signed UDP hole punching | `hodion-core` / `hodion` | Tested | IPv4/IPv6 `XOR-MAPPED-ADDRESS`, `spawn_local_stun_server`, `punch_udp_hole` + `udp_socket(...)` handover (relay fallback planned) |
+| RFC 5389 STUN codec, NAT mapping probe & signed UDP hole punching | `hodion-core` / `hodion` | Tested | IPv4/IPv6 `XOR-MAPPED-ADDRESS`, `spawn_local_stun_server`, `punch_udp_hole` + `udp_socket(...)` handover |
+| Authenticated opaque UDP relay (`RelayServer` / `RelayClient`) | `hodion-core` / `hodion` | Tested | Signed `HDR1` register, spoof-checked forward + rate cap, end-to-end TLS 1.3 preserved; tested with direct→relay multipath failover |
+| Live allow-list hot-reload (`DynamicAuthPolicy`) | `hodion-core` / `hodion-transport` / `hodion` | Tested | Grant/revoke peers on running `Node` / `MultipathNode` without restart |
+| Pluggable `KeyStore` (`FileKeyStore`, `MacosKeychainStore`) & `#[non_exhaustive]` errors | `hodion` / `hodion-net` / `hodion-transport` | Tested | Safe `/usr/bin/security` macOS Keychain backend + zeroized temp buffers |
+| Versioned redundant framing (`HXR1` header) | `hodion-core` / `hodion` | Tested | 14-byte magic/version/flags/seq header + 5k adversarial fuzz test |
 | Developer guide, compatibility matrix, security/contributing/changelog & CI | `docs/`, `.github/` | Implemented | SemVer `0.1.x` developer preview; no external security audit yet |
 
 ---
@@ -120,6 +124,7 @@ cargo run -p hodion --example live_migration
 cargo run -p hodion --example multipath_intents
 cargo run -p hodion --example autonomous_multipath
 cargo run -p hodion --example lan_discovery_and_nat
+cargo run -p hodion --example relay_and_live_auth
 cargo bench -p hodion-core --bench core_control_plane
 cargo run --release -p hodion --example bench_suite
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

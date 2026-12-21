@@ -37,6 +37,7 @@ HODION does not implement cryptographic primitives from scratch. Security builds
 - **`quinn 0.11` & `noq 1.7`** — Standardized QUIC AEAD packet protection, replay protection, `PATH_CHALLENGE` / `PATH_RESPONSE` validation, and anti-amplification limits.
 - **`getrandom 0.3`** — OS CSPRNG for key generation and opaque `SessionId`s.
 - **Memory safety:** `#![forbid(unsafe_code)]` across all 4 crates and `unwrap_used = "deny"` workspace-wide.
-- **Keypair files:** `save_keypair_file` creates owner-only (`0o600` on Unix) hex seed files and zeroizes temporary buffers.
+- **Keypair storage & rotation:** `FileKeyStore` / `save_keypair_file` create owner-only (`0o600` on Unix) hex seed files, `MacosKeychainStore` wraps macOS Keychain via safe `/usr/bin/security` calls, and temporary secret buffers are zeroized. `DynamicAuthPolicy` enables live peer allow-list grants and revocations without restarting a node.
+- **Framing & relay defenses:** Redundant frames use the versioned `HXR1` header; `RelayServer` requires Ed25519-signed registrations with timestamp freshness windows, validates source-address ownership on every `Forward` packet, enforces per-peer packet rate limits, and never decrypts QUIC payloads.
 
 For full threat classes, trust boundaries, assumptions, and out-of-scope threats (such as endpoint compromise, traffic analysis, and global PKI/revocation), see [THREAT_MODEL.md](THREAT_MODEL.md).
