@@ -9,7 +9,7 @@ HODION is pre-`1.0`. Security fixes are targeted only at the latest released min
 | `0.1.x` | Yes (best-effort; developer preview) |
 | `< 0.1.0` | No |
 
-> **Audit Status:** HODION `v0.1.0` has **not** undergone an independent third-party cryptographic or security audit. Do not deploy it in safety-critical or high-value production environments until an external audit and real-world multi-NIC validation are complete.
+> **Audit Status:** HODION `v0.1.0` has **not** undergone an independent third-party cryptographic or security audit. An auditor-ready scope document is available in [docs/AUDIT_SCOPE.md](docs/AUDIT_SCOPE.md). Do not deploy it in safety-critical or high-value production environments until an external audit and simultaneous physical dual-NIC validation are complete.
 
 ---
 
@@ -33,10 +33,11 @@ You should expect an acknowledgement within 7 days and a coordinated fix/disclos
 HODION does not implement cryptographic primitives from scratch. Security builds on:
 
 - **`ed25519-dalek 2`** — Ed25519 peer identities (`PeerId`) with strict signature verification (`verify_strict`) and `zeroize` on drop.
-- **`rustls 0.23` (`ring`)** — TLS 1.3 mutual authentication via RFC 7250 Raw Public Keys (RFC 8410 Ed25519 SPKI DER), **0-RTT disabled**.
+- **`rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum`)** — TLS 1.3 mutual authentication via RFC 7250 Raw Public Keys (RFC 8410 Ed25519 SPKI DER), **post-quantum hybrid key exchange (`X25519MLKEM768`) preferred**, and **0-RTT disabled**.
 - **`quinn 0.11` & `noq 1.7`** — Standardized QUIC AEAD packet protection, replay protection, `PATH_CHALLENGE` / `PATH_RESPONSE` validation, and anti-amplification limits.
 - **`getrandom 0.3`** — OS CSPRNG for key generation and opaque `SessionId`s.
 - **Memory safety:** `#![forbid(unsafe_code)]` across all 4 crates and `unwrap_used = "deny"` workspace-wide.
+- **Fuzzing:** Six `cargo-fuzz` (`libFuzzer`) targets under `fuzz/fuzz_targets/` covering every untrusted `hodion-core` parser, scheduled nightly in `.github/workflows/fuzz.yml`.
 - **Keypair storage & rotation:** `FileKeyStore` / `save_keypair_file` create owner-only (`0o600` on Unix) hex seed files, `MacosKeychainStore` wraps macOS Keychain via safe `/usr/bin/security` calls, and temporary secret buffers are zeroized. `DynamicAuthPolicy` enables live peer allow-list grants and revocations without restarting a node.
 - **Framing & relay defenses:** Redundant frames use the versioned `HXR1` header; `RelayServer` requires Ed25519-signed registrations with timestamp freshness windows, validates source-address ownership on every `Forward` packet, enforces per-peer packet rate limits, and never decrypts QUIC payloads.
 
