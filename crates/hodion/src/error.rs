@@ -1,6 +1,9 @@
 //! Public error types for the `hodion` crate.
 
-use hodion_core::{IdentityError, InvalidStateTransition, PeerId, SessionState, StreamIntent};
+use hodion_core::{
+    IdentityError, InvalidStateTransition, LanBeaconError, PeerId, PunchProbeError, SessionState,
+    StreamIntent, StunError,
+};
 use hodion_net::NetError;
 use hodion_transport::TransportError;
 use thiserror::Error;
@@ -48,4 +51,16 @@ pub enum HodionError {
     /// Incoming redundant message frame was truncated or malformed.
     #[error("malformed redundant message frame")]
     InvalidRedundantFrame,
+    /// LAN discovery beacon framing or signature error.
+    #[error(transparent)]
+    LanBeacon(#[from] LanBeaconError),
+    /// RFC 5389 STUN encoding or decoding error.
+    #[error(transparent)]
+    Stun(#[from] StunError),
+    /// Signed UDP hole-punch probe error.
+    #[error(transparent)]
+    PunchProbe(#[from] PunchProbeError),
+    /// STUN discovery or UDP hole punching timed out.
+    #[error("NAT traversal operation timed out: {0}")]
+    NatTimeout(&'static str),
 }

@@ -14,7 +14,7 @@ use hodion_core::{
     PeerAuthPolicy, PeerId, RecoveryPolicy, RedundantDeduplicator, SchedulerPolicy, SessionEvent,
     SessionId, SessionState, StreamIntent, TransportCapabilities, evaluate_path_health,
 };
-use hodion_net::{NetworkInterface, bind_udp_to_interface};
+use hodion_net::{InterfaceCost, NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{
     MultipathAffinity, MultipathConfig, MultipathConnection, MultipathEndpoint, MultipathPathStats,
     MultipathPathStatus, MultipathRecvStream, MultipathSendStream,
@@ -34,12 +34,24 @@ const REDUNDANT_CHANNEL_CAPACITY: usize = 64;
 
 type RedundantResult = Result<Vec<u8>, HodionError>;
 
+/// Converts an OS [`InterfaceCost`] reported by `hodion-net` into the
+/// scheduler's [`PathCost`].
+#[must_use]
+pub const fn interface_cost_to_path_cost(cost: InterfaceCost) -> PathCost {
+    match cost {
+        InterfaceCost::Unmetered => PathCost::Unmetered,
+        InterfaceCost::Metered => PathCost::Metered,
+        InterfaceCost::Unknown => PathCost::Unknown,
+    }
+}
+
 /// Builder for configuring and binding a [`MultipathNode`].
 #[derive(Debug)]
 pub struct MultipathNodeBuilder {
     identity: Option<Keypair>,
     bind_addr: SocketAddr,
     bind_interface: Option<NetworkInterface>,
+    prebound_socket: Option<UdpSocket>,
     multipath_config: MultipathConfig,
     scheduler: SchedulerPolicy,
 }
@@ -50,6 +62,7 @@ impl Default for MultipathNodeBuilder {
             identity: None,
             bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
             bind_interface: None,
+            prebound_socket: None,
             multipath_config: MultipathConfig::default(),
             scheduler: SchedulerPolicy::default(),
         }
@@ -69,6 +82,7 @@ impl MultipathNodeBuilder {
             identity: None,
             bind_addr: config.bind_addr,
             bind_interface: None,
+            prebound_socket: None,
             multipath_config: config.multipath.clone(),
             scheduler: config.scheduler,
         })
@@ -93,6 +107,14 @@ impl MultipathNodeBuilder {
     pub fn bind_interface(mut self, interface: NetworkInterface, local_addr: SocketAddr) -> Self {
         self.bind_interface = Some(interface);
         self.bind_addr = local_addr;
+        self
+    }
+
+    /// Reuses an existing non-blocking UDP socket (for example, a socket
+    /// returned from [`crate::punch_udp_hole`]).
+    #[must_use]
+    pub fn udp_socket(mut self, socket: UdpSocket) -> Self {
+        self.prebound_socket = Some(socket);
         self
     }
 
@@ -129,13 +151,24 @@ impl MultipathNodeBuilder {
             None => Keypair::generate()?,
         };
         let local_peer_id = keypair.peer_id();
-        let (endpoint, local_interface) = if let Some(interface) = self.bind_interface {
+        let (endpoint, local_interface, initial_path_cost) = if let Some(socket) =
+            self.prebound_socket
+        {
+            let ep = MultipathEndpoint::from_udp_socket(socket, keypair, &self.multipath_config)?;
+            let (name, cost) = self
+                .bind_interface
+                .map_or((None, PathCost::Unmetered), |iface| {
+                    (Some(iface.name), interface_cost_to_path_cost(iface.cost))
+                });
+            (ep, name, cost)
+        } else if let Some(interface) = self.bind_interface {
+            let cost = interface_cost_to_path_cost(interface.cost);
             let socket = bind_udp_to_interface(&interface, self.bind_addr)?;
             let ep = MultipathEndpoint::from_udp_socket(socket, keypair, &self.multipath_config)?;
-            (ep, Some(interface.name))
+            (ep, Some(interface.name), cost)
         } else {
             let ep = MultipathEndpoint::bind(self.bind_addr, keypair, &self.multipath_config)?;
-            (ep, None)
+            (ep, None, PathCost::Unmetered)
         };
         let local_addr = endpoint.local_addr()?;
 
@@ -143,12 +176,14 @@ impl MultipathNodeBuilder {
             peer_id = %local_peer_id.short_hex(),
             %local_addr,
             max_paths = self.multipath_config.max_concurrent_paths,
+            ?initial_path_cost,
             "hodion multipath node bound"
         );
 
         Ok(MultipathNode {
             local_peer_id,
             local_interface,
+            initial_path_cost,
             endpoint,
             scheduler: self.scheduler,
         })
@@ -161,6 +196,7 @@ impl MultipathNodeBuilder {
 pub struct MultipathNode {
     local_peer_id: PeerId,
     local_interface: Option<String>,
+    initial_path_cost: PathCost,
     endpoint: MultipathEndpoint,
     scheduler: SchedulerPolicy,
 }
@@ -221,6 +257,7 @@ impl MultipathNode {
             local_addr,
             conn,
             self.scheduler,
+            self.initial_path_cost,
             None,
         )
     }
@@ -314,6 +351,7 @@ impl MultipathNode {
                         local_addr,
                         conn,
                         self.scheduler,
+                        self.initial_path_cost,
                         Some(driver),
                     );
                 }
@@ -450,6 +488,7 @@ impl MultipathNode {
             local_addr,
             conn,
             self.scheduler,
+            self.initial_path_cost,
             None,
         )?;
         Ok(Some(session))
@@ -530,6 +569,7 @@ impl MultipathSession {
         local_addr: SocketAddr,
         conn: MultipathConnection,
         scheduler: SchedulerPolicy,
+        initial_path_cost: PathCost,
         recovery: Option<MultipathRecoveryDriver>,
     ) -> Result<Self, HodionError> {
         let mut initial = SessionState::Idle;
@@ -539,7 +579,7 @@ impl MultipathSession {
         let remote_peer = conn.remote_peer();
         let multipath_enabled = conn.is_multipath_enabled();
         let mut costs = BTreeMap::new();
-        costs.insert(PathId::new(0), PathCost::Unmetered);
+        costs.insert(PathId::new(0), initial_path_cost);
         let mut states = BTreeMap::new();
         states.insert(PathId::new(0), PathState::Active);
         let mut statuses = BTreeMap::new();

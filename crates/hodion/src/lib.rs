@@ -52,8 +52,10 @@
 
 mod config;
 mod error;
+mod lan_discovery;
 mod locator;
 mod multipath;
+mod nat;
 mod node;
 mod path_manager;
 mod session;
@@ -64,27 +66,40 @@ pub use config::{
 };
 pub use error::HodionError;
 pub use hodion_core::{
-    CandidateEndpoint, CloseReason, DEFAULT_DEDUP_WINDOW, DEFAULT_MAX_PATHS_PER_SESSION,
-    EndpointFilterPolicy, EndpointSource, EstimatedPathMetrics, FailoverConfig, FailoverDecision,
-    IdentityError, IntentSchedulerConfig, InvalidStateTransition, Keypair, ManagedPathInfo,
-    MultipathScheduler, MultipathStatusHint, ObservedPathMetrics, PathAction, PathCost,
-    PathDirective, PathEndpoint, PathHealthConfig, PathId, PathManagerConfig, PathRecord,
-    PathRegistry, PathRegistryError, PathSnapshot, PathState, PeerAuthPolicy, PeerId,
-    PeerIdParseError, ProbeBudget, ProbePolicy, RecoveryPolicy, RedundantDeduplicator,
-    SchedulerPolicy, SessionEvent, SessionId, SessionState, StaticPeerLocator, StreamIntent,
-    TransportCapabilities, evaluate_path_health, next_probe_delay, plan_multipath_actions,
+    CandidateEndpoint, CloseReason, DEFAULT_DEDUP_WINDOW, DEFAULT_LAN_DISCOVERY_PORT,
+    DEFAULT_LAN_MULTICAST_ADDR, DEFAULT_MAX_PATHS_PER_SESSION, EndpointFilterPolicy,
+    EndpointSource, EstimatedPathMetrics, FailoverConfig, FailoverDecision, IdentityError,
+    IntentSchedulerConfig, InvalidStateTransition, Keypair, LAN_BEACON_LEN, LanBeacon,
+    LanBeaconError, ManagedPathInfo, MultipathScheduler, MultipathStatusHint, NatMappingBehavior,
+    ObservedPathMetrics, PUNCH_PROBE_LEN, PathAction, PathCost, PathDirective, PathEndpoint,
+    PathHealthConfig, PathId, PathManagerConfig, PathRecord, PathRegistry, PathRegistryError,
+    PathSnapshot, PathState, PeerAuthPolicy, PeerId, PeerIdParseError, ProbeBudget, ProbePolicy,
+    PunchProbe, PunchProbeError, RecoveryPolicy, RedundantDeduplicator, STUN_HEADER_LEN,
+    STUN_MAGIC_COOKIE, SchedulerPolicy, SessionEvent, SessionId, SessionState, StaticPeerLocator,
+    StreamIntent, StunError, StunTransactionId, TransportCapabilities, classify_nat_mapping,
+    decode_binding_request, decode_binding_response, encode_binding_request,
+    encode_binding_response, evaluate_path_health, next_probe_delay, plan_multipath_actions,
     select_failover_action,
 };
 pub use hodion_net::{
     InterfaceCost, InterfaceEvent, InterfaceKind, InterfaceOperationalState, InterfaceWatcher,
-    NetError, NetworkInterface, bind_udp_to_interface, diff_snapshots, discover_interfaces,
+    NetError, NetworkInterface, bind_lan_multicast_socket, bind_udp_to_interface, diff_snapshots,
+    discover_interfaces,
 };
 pub use hodion_transport::{
     MultipathAffinity, MultipathConfig, MultipathPathStats, MultipathPathStatus, QuicConfig,
     TransportKind, sim,
 };
+pub use lan_discovery::{LanDiscoveryConfig, LanPeerLocator};
 pub use locator::PeerLocator;
-pub use multipath::{MultipathBidiStream, MultipathNode, MultipathNodeBuilder, MultipathSession};
+pub use multipath::{
+    MultipathBidiStream, MultipathNode, MultipathNodeBuilder, MultipathSession,
+    interface_cost_to_path_cost,
+};
+pub use nat::{
+    HolePunchConfig, NatProbeResult, discover_reflexive_addr, probe_nat_mapping, punch_udp_hole,
+    spawn_local_stun_server,
+};
 pub use node::{Node, NodeBuilder};
 pub use session::Session;
 pub use stream::{BidiStream, RecvStream, SendStream};

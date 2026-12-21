@@ -20,6 +20,7 @@ pub struct NodeBuilder {
     identity: Option<Keypair>,
     bind_addr: SocketAddr,
     bind_interface: Option<NetworkInterface>,
+    prebound_socket: Option<UdpSocket>,
     transport_config: QuicConfig,
 }
 
@@ -29,6 +30,7 @@ impl Default for NodeBuilder {
             identity: None,
             bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
             bind_interface: None,
+            prebound_socket: None,
             transport_config: QuicConfig::default(),
         }
     }
@@ -47,6 +49,7 @@ impl NodeBuilder {
             identity: None,
             bind_addr: config.bind_addr,
             bind_interface: None,
+            prebound_socket: None,
             transport_config: config.quic.clone(),
         })
     }
@@ -77,6 +80,14 @@ impl NodeBuilder {
         self
     }
 
+    /// Reuses an existing non-blocking UDP socket (for example, a socket
+    /// returned from [`crate::punch_udp_hole`]).
+    #[must_use]
+    pub fn udp_socket(mut self, socket: UdpSocket) -> Self {
+        self.prebound_socket = Some(socket);
+        self
+    }
+
     /// Sets the peer authorization policy applied to incoming connections.
     #[must_use]
     pub fn auth_policy(mut self, policy: PeerAuthPolicy) -> Self {
@@ -103,7 +114,10 @@ impl NodeBuilder {
             None => Keypair::generate()?,
         };
         let local_peer_id = keypair.peer_id();
-        let (endpoint, local_interface) = if let Some(interface) = self.bind_interface {
+        let (endpoint, local_interface) = if let Some(socket) = self.prebound_socket {
+            let ep = QuicEndpoint::from_udp_socket(socket, keypair, &self.transport_config)?;
+            (ep, self.bind_interface.map(|i| i.name))
+        } else if let Some(interface) = self.bind_interface {
             let socket = bind_udp_to_interface(&interface, self.bind_addr)?;
             tracing::info!(
                 peer_id = %local_peer_id.short_hex(),
