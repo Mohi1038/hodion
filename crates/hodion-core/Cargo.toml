@@ -1,0 +1,16 @@
+[package]
+name = "hodion-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure sans-I/O domain types, Ed25519 identity primitives, and explicit state machines for HODION."
+
+[lints]
+workspace = true
+
+[dependencies]
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
