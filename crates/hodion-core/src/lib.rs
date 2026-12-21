@@ -1,0 +1,33 @@
+//! Pure, sans-I/O foundational types, Ed25519 identity primitives, and
+//! explicit state machines for HODION.
+//!
+//! # Maturity
+//!
+//! **Implemented & Tested (Phase 0–1):**
+//! - [`PeerId`], [`PeerIdParseError`], [`Keypair`], [`IdentityError`], and
+//!   [`PeerAuthPolicy`]
+//! - [`SessionId`], [`SessionState`], [`CloseReason`], and [`SessionEvent`]
+//! - [`PathId`] and [`PathState`]
+//! - [`StreamIntent`]
+//! - [`TransportCapabilities`]
+//! - [`InvalidStateTransition`]
+//!
+//! This crate intentionally contains no async runtime and no OS networking
+//! calls. It is designed to remain deterministic and fast to test on any
+//! platform.
+
+#![forbid(unsafe_code)]
+
+mod capability;
+mod error;
+mod identity;
+mod intent;
+mod path;
+mod session;
+
+pub use capability::TransportCapabilities;
+pub use error::InvalidStateTransition;
+pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
+pub use intent::StreamIntent;
+pub use path::{PathId, PathState};
+pub use session::{CloseReason, SessionEvent, SessionId, SessionState};
