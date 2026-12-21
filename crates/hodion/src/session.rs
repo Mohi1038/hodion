@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use hodion_core::{
-    CloseReason, PeerId, SessionEvent, SessionId, SessionState, StreamIntent, TransportCapabilities,
+    CloseReason, ObservedPathMetrics, PeerId, SessionEvent, SessionId, SessionState, StreamIntent,
+    TransportCapabilities,
 };
 use hodion_transport::QuicConnection;
 use tokio::sync::{OnceCell, broadcast, watch};
@@ -124,6 +125,13 @@ impl Session {
     #[must_use]
     pub fn rtt(&self) -> Duration {
         self.inner.conn.rtt()
+    }
+
+    /// Reads live observed transport metrics directly from the underlying
+    /// connection's ACK/loss counters.
+    #[must_use]
+    pub fn observed_metrics(&self, now: Duration) -> ObservedPathMetrics {
+        self.inner.conn.observed_metrics(now)
     }
 
     /// Subscribes to lifecycle events emitted by this session.

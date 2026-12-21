@@ -2,10 +2,12 @@
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-use hodion_core::{Keypair, PeerAuthPolicy, PeerId, SessionId, SessionState};
+use hodion_core::{EndpointFilterPolicy, Keypair, PeerAuthPolicy, PeerId, SessionId, SessionState};
+use hodion_net::{NetworkInterface, bind_udp_to_interface};
 use hodion_transport::{QuicConfig, QuicEndpoint};
 
 use crate::error::HodionError;
+use crate::locator::PeerLocator;
 use crate::session::Session;
 
 /// Builder for configuring and binding a local [`Node`].
@@ -13,6 +15,7 @@ use crate::session::Session;
 pub struct NodeBuilder {
     identity: Option<Keypair>,
     bind_addr: SocketAddr,
+    bind_interface: Option<NetworkInterface>,
     transport_config: QuicConfig,
 }
 
@@ -21,6 +24,7 @@ impl Default for NodeBuilder {
         Self {
             identity: None,
             bind_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+            bind_interface: None,
             transport_config: QuicConfig::default(),
         }
     }
@@ -40,6 +44,16 @@ impl NodeBuilder {
     #[must_use]
     pub const fn bind_addr(mut self, addr: SocketAddr) -> Self {
         self.bind_addr = addr;
+        self
+    }
+
+    /// Pins the node's UDP socket directly to `interface` and binds it to
+    /// `local_addr` using platform socket options (`IP_BOUND_IF` /
+    /// `SO_BINDTODEVICE` / `IP_UNICAST_IF`).
+    #[must_use]
+    pub fn bind_interface(mut self, interface: NetworkInterface, local_addr: SocketAddr) -> Self {
+        self.bind_interface = Some(interface);
+        self.bind_addr = local_addr;
         self
     }
 
@@ -69,7 +83,18 @@ impl NodeBuilder {
             None => Keypair::generate()?,
         };
         let local_peer_id = keypair.peer_id();
-        let endpoint = QuicEndpoint::bind(self.bind_addr, keypair, &self.transport_config)?;
+        let endpoint = if let Some(interface) = self.bind_interface {
+            let socket = bind_udp_to_interface(&interface, self.bind_addr)?;
+            tracing::info!(
+                peer_id = %local_peer_id.short_hex(),
+                interface = %interface.name,
+                bind_addr = %self.bind_addr,
+                "pinned node UDP socket to interface"
+            );
+            QuicEndpoint::from_udp_socket(socket, keypair, &self.transport_config)?
+        } else {
+            QuicEndpoint::bind(self.bind_addr, keypair, &self.transport_config)?
+        };
         let local_addr = endpoint.local_addr()?;
 
         tracing::info!(
@@ -156,6 +181,49 @@ impl Node {
                 Err(HodionError::Transport(err))
             }
         }
+    }
+
+    /// Resolves candidate addresses for `peer_id` via `locator`, filters them
+    /// through `filter`, and attempts to establish a mutually authenticated
+    /// session against each permitted candidate in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::NoReachableEndpoints`] if no candidate passes
+    /// `filter` or every permitted candidate fails to connect.
+    pub async fn connect_peer(
+        &self,
+        peer_id: PeerId,
+        locator: &dyn PeerLocator,
+        filter: &EndpointFilterPolicy,
+    ) -> Result<Session, HodionError> {
+        let raw_candidates = locator.resolve(&peer_id).await;
+        let allowed = filter.filter(&raw_candidates);
+        if allowed.is_empty() {
+            tracing::warn!(
+                peer_id = %peer_id.short_hex(),
+                discovered = raw_candidates.len(),
+                "no candidate endpoints permitted by filter policy"
+            );
+            return Err(HodionError::NoReachableEndpoints(peer_id));
+        }
+
+        for candidate in allowed {
+            match self.connect(peer_id, candidate.addr).await {
+                Ok(session) => return Ok(session),
+                Err(err) => {
+                    tracing::warn!(
+                        peer_id = %peer_id.short_hex(),
+                        addr = %candidate.addr,
+                        source = ?candidate.source,
+                        error = %err,
+                        "candidate endpoint failed, trying next"
+                    );
+                }
+            }
+        }
+
+        Err(HodionError::NoReachableEndpoints(peer_id))
     }
 
     /// Accepts the next mutually authenticated incoming logical session.
