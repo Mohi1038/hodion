@@ -34,6 +34,9 @@ pub use intent::StreamIntent;
 pub use metrics::{
     EstimatedPathMetrics, ObservedPathMetrics, PathHealthConfig, evaluate_path_health,
 };
-pub use path::{PathId, PathState};
+pub use path::{
+    DEFAULT_MAX_PATHS_PER_SESSION, PathEndpoint, PathId, PathRecord, PathRegistry,
+    PathRegistryError, PathState,
+};
 pub use probe::{ProbeBudget, ProbePolicy, next_probe_delay};
 pub use session::{CloseReason, SessionEvent, SessionId, SessionState};
