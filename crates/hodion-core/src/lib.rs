@@ -24,6 +24,7 @@ mod identity;
 mod intent;
 mod metrics;
 mod path;
+mod probe;
 mod session;
 
 pub use capability::TransportCapabilities;
@@ -34,4 +35,5 @@ pub use metrics::{
     EstimatedPathMetrics, ObservedPathMetrics, PathHealthConfig, evaluate_path_health,
 };
 pub use path::{PathId, PathState};
+pub use probe::{ProbeBudget, ProbePolicy, next_probe_delay};
 pub use session::{CloseReason, SessionEvent, SessionId, SessionState};
