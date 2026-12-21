@@ -1,6 +1,6 @@
 //! Authenticated `quinn` connection, stream, and datagram wrappers.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -35,6 +35,12 @@ impl QuicConnection {
     #[must_use]
     pub fn remote_addr(&self) -> SocketAddr {
         self.inner.remote_address()
+    }
+
+    /// Returns the local IP address observed on inbound packets, if available.
+    #[must_use]
+    pub fn local_ip(&self) -> Option<IpAddr> {
+        self.inner.local_ip()
     }
 
     /// Returns the honest capability contract for single-path QUIC.

@@ -22,6 +22,8 @@ pub struct QuicConfig {
     pub max_concurrent_uni_streams: u32,
     /// Receive buffer bound (bytes) for unreliable datagrams.
     pub datagram_receive_buffer_size: Option<usize>,
+    /// Permits peer-initiated RFC 9000 single-path connection migration.
+    pub allow_migration: bool,
     /// Authorization policy applied to incoming authenticated clients.
     pub auth_policy: PeerAuthPolicy,
 }
@@ -34,6 +36,7 @@ impl Default for QuicConfig {
             max_concurrent_bidi_streams: 100,
             max_concurrent_uni_streams: 100,
             datagram_receive_buffer_size: Some(65_536),
+            allow_migration: true,
             auth_policy: PeerAuthPolicy::AllowAnyAuthenticated,
         }
     }

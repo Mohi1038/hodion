@@ -38,6 +38,7 @@ impl QuicEndpoint {
         let server_crypto = QuicServerConfig::try_from(server_tls)
             .map_err(|err| TransportError::TlsConfig(err.to_string()))?;
         let mut server_config = ServerConfig::with_crypto(Arc::new(server_crypto));
+        server_config.migration(config.allow_migration);
         server_config.transport_config(Arc::clone(&transport_config));
 
         let endpoint = Endpoint::server(server_config, bind_addr)?;
@@ -66,6 +67,7 @@ impl QuicEndpoint {
         let server_crypto = QuicServerConfig::try_from(server_tls)
             .map_err(|err| TransportError::TlsConfig(err.to_string()))?;
         let mut server_config = ServerConfig::with_crypto(Arc::new(server_crypto));
+        server_config.migration(config.allow_migration);
         server_config.transport_config(Arc::clone(&transport_config));
 
         let runtime = quinn::default_runtime().ok_or_else(|| {
@@ -153,8 +155,139 @@ impl QuicEndpoint {
         }
     }
 
+    /// Switches this endpoint to `socket`, initiating RFC 9000 connection
+    /// migration on active connections without tearing down open streams.
+    ///
+    /// On error, the previous UDP socket is retained by `quinn`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Bind`] if `quinn` rejects the new socket or
+    /// its local address cannot be queried.
+    pub fn rebind(&self, socket: UdpSocket) -> Result<SocketAddr, TransportError> {
+        let prev_addr = self.endpoint.local_addr().ok();
+        self.endpoint.rebind(socket)?;
+        let new_addr = self.endpoint.local_addr()?;
+        tracing::info!(?prev_addr, %new_addr, "rebound QUIC endpoint socket");
+        Ok(new_addr)
+    }
+
     /// Closes the endpoint and immediately terminates active connections.
     pub fn close(&self, code: u32, reason: &[u8]) {
         self.endpoint.close(VarInt::from_u32(code), reason);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn rebind_migrates_active_connection_and_preserves_open_stream() {
+        let run = async {
+            let server_kp = match Keypair::generate() {
+                Ok(kp) => kp,
+                Err(err) => panic!("server keygen: {err}"),
+            };
+            let server_peer = server_kp.peer_id();
+            let client_kp = match Keypair::generate() {
+                Ok(kp) => kp,
+                Err(err) => panic!("client keygen: {err}"),
+            };
+            let loopback = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+
+            let server = match QuicEndpoint::bind(loopback, server_kp, &QuicConfig::default()) {
+                Ok(ep) => ep,
+                Err(err) => panic!("server bind: {err}"),
+            };
+            let server_addr = match server.local_addr() {
+                Ok(a) => a,
+                Err(err) => panic!("server addr: {err}"),
+            };
+            let client = match QuicEndpoint::bind(loopback, client_kp, &QuicConfig::default()) {
+                Ok(ep) => ep,
+                Err(err) => panic!("client bind: {err}"),
+            };
+
+            let server_clone = server.clone();
+            let server_task = tokio::spawn(async move {
+                let Some(conn) = server_clone.accept().await else {
+                    panic!("expected incoming connection");
+                };
+                let (mut send, mut recv) = match conn.accept_bi().await {
+                    Ok(pair) => pair,
+                    Err(err) => panic!("accept_bi: {err}"),
+                };
+                let mut buf = [0_u8; 64];
+                for _ in 0..2 {
+                    let Ok(Some(n)) = recv.read(&mut buf).await else {
+                        panic!("expected stream message");
+                    };
+                    assert!(send.write_all(&buf[..n]).await.is_ok());
+                }
+                assert!(send.finish().is_ok());
+                let migrated_addr = conn.remote_addr();
+                let _ = conn.closed().await;
+                migrated_addr
+            });
+
+            let conn = match client.connect(server_peer, server_addr).await {
+                Ok(c) => c,
+                Err(err) => panic!("client connect: {err}"),
+            };
+            let (mut send, mut recv) = match conn.open_bi().await {
+                Ok(pair) => pair,
+                Err(err) => panic!("open_bi: {err}"),
+            };
+            assert!(send.write_all(b"before").await.is_ok());
+            let mut buf = [0_u8; 64];
+            let n1 = match recv.read(&mut buf).await {
+                Ok(Some(n)) => n,
+                other => panic!("unexpected read 1: {other:?}"),
+            };
+            assert_eq!(&buf[..n1], b"before");
+
+            let old_addr = match client.local_addr() {
+                Ok(a) => a,
+                Err(err) => panic!("old addr: {err}"),
+            };
+            let new_sock = match UdpSocket::bind(loopback) {
+                Ok(s) => s,
+                Err(err) => panic!("new socket bind: {err}"),
+            };
+            assert!(new_sock.set_nonblocking(true).is_ok());
+            let new_addr = match client.rebind(new_sock) {
+                Ok(a) => a,
+                Err(err) => panic!("rebind failed: {err}"),
+            };
+            assert_ne!(old_addr, new_addr);
+
+            assert!(send.write_all(b"after").await.is_ok());
+            let n2 = match recv.read(&mut buf).await {
+                Ok(Some(n)) => n,
+                other => panic!("unexpected read 2: {other:?}"),
+            };
+            assert_eq!(&buf[..n2], b"after");
+            assert!(send.finish().is_ok());
+
+            conn.close(0, b"done");
+            let server_seen_addr = match server_task.await {
+                Ok(addr) => addr,
+                Err(err) => panic!("server task join: {err}"),
+            };
+            assert_eq!(server_seen_addr, new_addr);
+            client.close(0, b"done");
+            server.close(0, b"done");
+        };
+
+        if tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .is_err()
+        {
+            panic!("rebind migration test timed out");
+        }
     }
 }
