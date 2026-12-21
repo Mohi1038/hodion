@@ -18,13 +18,17 @@ use hodion_transport::{
     MultipathAffinity, MultipathConfig, MultipathConnection, MultipathEndpoint, MultipathPathStats,
     MultipathPathStatus, MultipathRecvStream, MultipathSendStream,
 };
-use tokio::sync::{OnceCell, broadcast, watch};
-use tokio::task::AbortHandle;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, broadcast, mpsc, watch};
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::error::HodionError;
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const REDUNDANT_HEADER_LEN: usize = 8;
+const MAX_CONCURRENT_REDUNDANT_READERS: usize = 64;
+const REDUNDANT_CHANNEL_CAPACITY: usize = 64;
+
+type RedundantResult = Result<Vec<u8>, HodionError>;
 
 /// Builder for configuring and binding a [`MultipathNode`].
 #[derive(Debug)]
@@ -216,6 +220,8 @@ struct MultipathSessionInner {
     health_config: PathHealthConfig,
     next_redundant_seq: AtomicU64,
     dedup: Mutex<RedundantDeduplicator>,
+    redundant_rx: AsyncMutex<Option<mpsc::Receiver<RedundantResult>>>,
+    redundant_abort: Mutex<Option<AbortHandle>>,
     state: watch::Sender<SessionState>,
     events: broadcast::Sender<SessionEvent>,
     close_reason: OnceCell<CloseReason>,
@@ -225,6 +231,11 @@ struct MultipathSessionInner {
 impl Drop for MultipathSessionInner {
     fn drop(&mut self) {
         if let Some(abort) = self.watcher_abort.get() {
+            abort.abort();
+        }
+        if let Ok(mut guard) = self.redundant_abort.lock()
+            && let Some(abort) = guard.take()
+        {
             abort.abort();
         }
     }
@@ -260,6 +271,8 @@ impl MultipathSession {
             health_config: PathHealthConfig::default(),
             next_redundant_seq: AtomicU64::new(1),
             dedup: Mutex::new(RedundantDeduplicator::default()),
+            redundant_rx: AsyncMutex::new(None),
+            redundant_abort: Mutex::new(None),
             state: state_tx,
             events: events_tx,
             close_reason: OnceCell::new(),
@@ -607,37 +620,36 @@ impl MultipathSession {
     /// [`Self::send_redundant`], skipping duplicate sequence numbers via the
     /// bounded [`RedundantDeduplicator`].
     ///
+    /// Incoming replica streams are drained concurrently (bounded to
+    /// 64 in-flight readers) so a lower-numbered stream ID stuck on a
+    /// blackholed path never head-of-line blocks a higher-numbered replica
+    /// arriving on a healthy path (RFC 9000 Section 2.1).
+    ///
     /// # Errors
     ///
     /// Returns [`HodionError::InvalidRedundantFrame`] if a frame is shorter
-    /// than 8 bytes, or [`HodionError::Transport`] if the session closes.
+    /// than 8 bytes, [`HodionError::SessionClosed`] if the session closed, or
+    /// [`HodionError::Transport`] if accepting fails.
     pub async fn recv_redundant(&self, max_bytes: usize) -> Result<Vec<u8>, HodionError> {
         let cap = max_bytes.saturating_add(REDUNDANT_HEADER_LEN);
-        loop {
-            let (_send, mut recv) = self.inner.conn.accept_bi().await?;
-            let frame = recv.read_to_end(cap).await?;
-            if frame.len() < REDUNDANT_HEADER_LEN {
-                return Err(HodionError::InvalidRedundantFrame);
+        let mut rx_guard = self.inner.redundant_rx.lock().await;
+        if rx_guard.is_none() {
+            let (tx, rx) = mpsc::channel(REDUNDANT_CHANNEL_CAPACITY);
+            let weak = Arc::downgrade(&self.inner);
+            let conn = self.inner.conn.clone();
+            let acceptor = tokio::spawn(async move {
+                run_redundant_acceptor(weak, conn, tx, cap).await;
+            });
+            if let Ok(mut abort_guard) = self.inner.redundant_abort.lock() {
+                *abort_guard = Some(acceptor.abort_handle());
             }
-            let seq_bytes: [u8; REDUNDANT_HEADER_LEN] = frame[..REDUNDANT_HEADER_LEN]
-                .try_into()
-                .map_err(|_| HodionError::InvalidRedundantFrame)?;
-            let seq = u64::from_be_bytes(seq_bytes);
-
-            let is_new = self
-                .inner
-                .dedup
-                .lock()
-                .map_or(true, |mut dedup| dedup.check_and_insert(seq));
-            if is_new {
-                return Ok(frame[REDUNDANT_HEADER_LEN..].to_vec());
-            }
-            tracing::debug!(
-                session_id = %self.inner.id,
-                seq,
-                "discarded duplicate redundant message"
-            );
+            *rx_guard = Some(rx);
         }
+
+        let Some(rx) = rx_guard.as_mut() else {
+            return Err(HodionError::SessionClosed);
+        };
+        rx.recv().await.unwrap_or(Err(HodionError::SessionClosed))
     }
 
     /// Waits until the session reaches [`SessionState::Closed`].
@@ -690,6 +702,66 @@ impl MultipathSessionInner {
             );
             let _ = self.events.send(SessionEvent::StateChanged { from, to });
             let _ = self.events.send(SessionEvent::Closed { reason });
+        }
+    }
+}
+
+async fn run_redundant_acceptor(
+    weak: std::sync::Weak<MultipathSessionInner>,
+    conn: MultipathConnection,
+    tx: mpsc::Sender<RedundantResult>,
+    cap: usize,
+) {
+    let mut readers = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = readers.join_next(), if !readers.is_empty() => {}
+            accepted = conn.accept_bi(), if readers.len() < MAX_CONCURRENT_REDUNDANT_READERS => {
+                match accepted {
+                    Ok((_send, mut recv)) => {
+                        let weak_reader = weak.clone();
+                        let tx_reader = tx.clone();
+                        readers.spawn(async move {
+                            let frame = match recv.read_to_end(cap).await {
+                                Ok(bytes) => bytes,
+                                Err(err) => {
+                                    tracing::debug!(error = %err, "redundant replica read ended with error");
+                                    return;
+                                }
+                            };
+                            if frame.len() < REDUNDANT_HEADER_LEN {
+                                let _ = tx_reader.send(Err(HodionError::InvalidRedundantFrame)).await;
+                                return;
+                            }
+                            let Ok(seq_bytes) = <[u8; REDUNDANT_HEADER_LEN]>::try_from(&frame[..REDUNDANT_HEADER_LEN]) else {
+                                let _ = tx_reader.send(Err(HodionError::InvalidRedundantFrame)).await;
+                                return;
+                            };
+                            let seq = u64::from_be_bytes(seq_bytes);
+                            let Some(inner) = weak_reader.upgrade() else {
+                                return;
+                            };
+                            let is_new = inner
+                                .dedup
+                                .lock()
+                                .map_or(true, |mut dedup| dedup.check_and_insert(seq));
+                            if is_new {
+                                let _ = tx_reader.send(Ok(frame[REDUNDANT_HEADER_LEN..].to_vec())).await;
+                            } else {
+                                tracing::debug!(
+                                    session_id = %inner.id,
+                                    seq,
+                                    "discarded duplicate redundant message"
+                                );
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(HodionError::Transport(err))).await;
+                        break;
+                    }
+                }
+            }
         }
     }
 }
