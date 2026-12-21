@@ -1,6 +1,7 @@
 //! Logical session identifier, events, and explicit lifecycle state machine.
 
 use core::fmt;
+use std::net::SocketAddr;
 
 use crate::error::InvalidStateTransition;
 use crate::identity::{IdentityError, encode_hex};
@@ -90,6 +91,27 @@ pub enum SessionEvent {
         from: SessionState,
         /// New lifecycle state.
         to: SessionState,
+    },
+    /// The active transport connection migrated in place to a new local
+    /// socket address without tearing down open streams.
+    PathMigrated {
+        /// Previous local socket address.
+        from_local: SocketAddr,
+        /// New local socket address after rebinding.
+        to_local: SocketAddr,
+        /// Remote peer address associated with the connection.
+        remote_addr: SocketAddr,
+    },
+    /// The logical session re-established an authenticated transport
+    /// connection after a total path outage.
+    ///
+    /// Streams created on the dead transport before recovery fail explicitly;
+    /// new streams can be opened immediately on the same logical session.
+    Recovered {
+        /// 1-indexed recovery attempt that succeeded.
+        attempt: u32,
+        /// Remote endpoint address of the recovered transport connection.
+        remote_addr: SocketAddr,
     },
     /// The session reached [`SessionState::Closed`] with the given reason.
     Closed {
@@ -227,6 +249,39 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(a.as_bytes(), &[0_u8; 16]);
         assert_ne!(b.as_bytes(), &[0_u8; 16]);
+    }
+
+    #[test]
+    fn recovery_state_transitions_and_events() {
+        let mut s = SessionState::Active;
+        assert_eq!(s.transition(SessionState::Recovering), Ok(()));
+        assert_eq!(s.transition(SessionState::Active), Ok(()));
+        assert_eq!(s.transition(SessionState::Degraded), Ok(()));
+        assert_eq!(s.transition(SessionState::Recovering), Ok(()));
+        assert_eq!(s.transition(SessionState::Closed), Ok(()));
+        assert!(s.is_terminal());
+
+        let from = SocketAddr::from(([127, 0, 0, 1], 4000));
+        let to = SocketAddr::from(([127, 0, 0, 1], 4001));
+        let remote = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let migrated = SessionEvent::PathMigrated {
+            from_local: from,
+            to_local: to,
+            remote_addr: remote,
+        };
+        assert_eq!(
+            migrated,
+            SessionEvent::PathMigrated {
+                from_local: from,
+                to_local: to,
+                remote_addr: remote,
+            }
+        );
+        let recovered = SessionEvent::Recovered {
+            attempt: 2,
+            remote_addr: remote,
+        };
+        assert_ne!(migrated, recovered);
     }
 
     #[test]
