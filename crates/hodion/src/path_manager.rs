@@ -21,6 +21,15 @@ use crate::session::WeakSession;
 
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+#[derive(Default)]
+struct ManagerState {
+    last_probed: BTreeMap<PathId, Instant>,
+    last_tx_datagrams: BTreeMap<PathId, u64>,
+    last_rx_datagrams: BTreeMap<PathId, u64>,
+    pending_probe: BTreeMap<PathId, (u64, Instant)>,
+    failed_candidate_until: BTreeMap<SocketAddr, Instant>,
+}
+
 /// Spawns the autonomous path manager task for a [`MultipathSession`].
 ///
 /// Holds only a [`WeakMultipathSession`] so dropping all caller handles frees
@@ -49,9 +58,7 @@ pub(crate) fn spawn_multipath_path_manager(
         let mut ticker = tokio::time::interval(config.health_poll_interval.max(MIN_POLL_INTERVAL));
         ticker.tick().await;
 
-        let mut last_probed: BTreeMap<PathId, Instant> = BTreeMap::new();
-        let mut last_tx_datagrams: BTreeMap<PathId, u64> = BTreeMap::new();
-        let mut failed_candidate_until: BTreeMap<SocketAddr, Instant> = BTreeMap::new();
+        let mut mgr_state = ManagerState::default();
 
         loop {
             tokio::select! {
@@ -64,9 +71,8 @@ pub(crate) fn spawn_multipath_path_manager(
                                     break;
                                 };
                                 // Accelerate failure detection on active paths after link removal.
-                                for snap in session.path_snapshots() {
-                                    let _ = session.ping_path(snap.id);
-                                    last_probed.insert(snap.id, Instant::now());
+                                for id in session.path_ids() {
+                                    send_tracked_probe(&session, id, &mut mgr_state);
                                 }
                             }
                             InterfaceEvent::Added(_)
@@ -93,16 +99,7 @@ pub(crate) fn spawn_multipath_path_manager(
                 continue;
             }
 
-            reconcile_multipath(
-                &session,
-                &locator,
-                &filter,
-                &config,
-                &mut last_probed,
-                &mut last_tx_datagrams,
-                &mut failed_candidate_until,
-            )
-            .await;
+            reconcile_multipath(&session, &locator, &filter, &config, &mut mgr_state).await;
         }
         // Keep watcher alive until loop terminates.
         drop(watcher);
@@ -134,6 +131,17 @@ pub(crate) fn spawn_session_health_monitor(
     task.abort_handle()
 }
 
+fn send_tracked_probe(session: &MultipathSession, path_id: PathId, state: &mut ManagerState) {
+    let rx = session
+        .path_stats(path_id)
+        .map_or(0, |s| s.udp_rx_datagrams);
+    if session.ping_path(path_id).is_ok() {
+        let now = Instant::now();
+        state.last_probed.insert(path_id, now);
+        state.pending_probe.entry(path_id).or_insert((rx, now));
+    }
+}
+
 async fn recv_interface_event(
     rx: Option<&mut broadcast::Receiver<InterfaceEvent>>,
 ) -> Option<InterfaceEvent> {
@@ -149,27 +157,56 @@ async fn recv_interface_event(
     }
 }
 
+fn update_probe_counters(
+    session: &MultipathSession,
+    config: &PathManagerConfig,
+    mgr: &mut ManagerState,
+    now: Instant,
+) {
+    for id in session.path_ids() {
+        let current_rx = session.path_stats(id).map_or(0, |s| s.udp_rx_datagrams);
+        let prev_rx = mgr
+            .last_rx_datagrams
+            .insert(id, current_rx)
+            .unwrap_or(current_rx);
+        if current_rx > prev_rx {
+            session.record_probe_success(id);
+            mgr.pending_probe.remove(&id);
+        } else if let Some((rx_at_send, sent_at)) = mgr.pending_probe.get(&id).copied() {
+            if current_rx > rx_at_send {
+                session.record_probe_success(id);
+                mgr.pending_probe.remove(&id);
+            } else if now.saturating_duration_since(sent_at) >= config.probe.validation_interval {
+                session.record_probe_failure(id);
+                mgr.pending_probe.remove(&id);
+            }
+        }
+    }
+}
+
 async fn reconcile_multipath(
     session: &MultipathSession,
     locator: &Arc<dyn PeerLocator>,
     filter: &EndpointFilterPolicy,
     config: &PathManagerConfig,
-    last_probed: &mut BTreeMap<PathId, Instant>,
-    last_tx_datagrams: &mut BTreeMap<PathId, u64>,
-    failed_candidate_until: &mut BTreeMap<SocketAddr, Instant>,
+    mgr: &mut ManagerState,
 ) {
     let now = Instant::now();
-    failed_candidate_until.retain(|_, until| *until > now);
+    mgr.failed_candidate_until.retain(|_, until| *until > now);
+
+    // Update probe success/failure counters before evaluating path health snapshots.
+    update_probe_counters(session, config, mgr, now);
 
     let snapshots = session.path_snapshots();
     let mut managed = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
         let id = snapshot.id;
         let current_tx = session.path_stats(id).map_or(0, |s| s.udp_tx_datagrams);
-        let prev_tx = last_tx_datagrams.insert(id, current_tx).unwrap_or(0);
+        let prev_tx = mgr.last_tx_datagrams.insert(id, current_tx).unwrap_or(0);
         let is_carrying_traffic = current_tx > prev_tx;
         let advertised_status = from_mp_status(session.path_advertised_status(id));
-        let since_last_probe = last_probed
+        let since_last_probe = mgr
+            .last_probed
             .get(&id)
             .map(|t| now.saturating_duration_since(*t));
 
@@ -186,7 +223,7 @@ async fn reconcile_multipath(
     let eligible_candidates: Vec<_> = filter
         .filter(&raw_candidates)
         .into_iter()
-        .filter(|c| !failed_candidate_until.contains_key(&c.addr))
+        .filter(|c| !mgr.failed_candidate_until.contains_key(&c.addr))
         .collect();
 
     let actions = plan_multipath_actions(&managed, &eligible_candidates, config);
@@ -209,7 +246,7 @@ async fn reconcile_multipath(
                         error = %err,
                         "autonomous path manager failed to open candidate path"
                     );
-                    failed_candidate_until.insert(
+                    mgr.failed_candidate_until.insert(
                         remote_addr,
                         Instant::now() + config.candidate_retry_cooldown,
                     );
@@ -227,9 +264,7 @@ async fn reconcile_multipath(
                 }
             }
             PathAction::Ping { path_id } => {
-                if session.ping_path(path_id).is_ok() {
-                    last_probed.insert(path_id, Instant::now());
-                }
+                send_tracked_probe(session, path_id, mgr);
             }
             PathAction::ClosePath { path_id } => {
                 if let Err(err) = session.close_path(path_id) {
@@ -240,8 +275,10 @@ async fn reconcile_multipath(
                         "failed to close failed multipath path"
                     );
                 }
-                last_probed.remove(&path_id);
-                last_tx_datagrams.remove(&path_id);
+                mgr.last_probed.remove(&path_id);
+                mgr.last_tx_datagrams.remove(&path_id);
+                mgr.last_rx_datagrams.remove(&path_id);
+                mgr.pending_probe.remove(&path_id);
             }
         }
     }

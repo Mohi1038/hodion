@@ -490,6 +490,8 @@ struct MultipathSessionInner {
     path_costs: RwLock<BTreeMap<PathId, PathCost>>,
     path_states: RwLock<BTreeMap<PathId, PathState>>,
     path_statuses: RwLock<BTreeMap<PathId, MultipathPathStatus>>,
+    path_probe_failures: RwLock<BTreeMap<PathId, u32>>,
+    path_recovery_streaks: RwLock<BTreeMap<PathId, u32>>,
     health_config: RwLock<PathHealthConfig>,
     next_redundant_seq: AtomicU64,
     dedup: Mutex<RedundantDeduplicator>,
@@ -556,6 +558,8 @@ impl MultipathSession {
             path_costs: RwLock::new(costs),
             path_states: RwLock::new(states),
             path_statuses: RwLock::new(statuses),
+            path_probe_failures: RwLock::new(BTreeMap::new()),
+            path_recovery_streaks: RwLock::new(BTreeMap::new()),
             health_config: RwLock::new(PathHealthConfig::default()),
             next_redundant_seq: AtomicU64::new(1),
             dedup: Mutex::new(RedundantDeduplicator::default()),
@@ -782,6 +786,12 @@ impl MultipathSession {
         if let Ok(mut statuses) = self.inner.path_statuses.write() {
             statuses.remove(&path_id);
         }
+        if let Ok(mut failures) = self.inner.path_probe_failures.write() {
+            failures.remove(&path_id);
+        }
+        if let Ok(mut streaks) = self.inner.path_recovery_streaks.write() {
+            streaks.remove(&path_id);
+        }
         let _ = self.inner.events.send(SessionEvent::PathClosed { path_id });
         Ok(())
     }
@@ -832,6 +842,16 @@ impl MultipathSession {
             .health_config
             .read()
             .map_or_else(|_| PathHealthConfig::default(), |g| g.clone());
+        let probe_failures = self
+            .inner
+            .path_probe_failures
+            .read()
+            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
+        let recovery_streaks = self
+            .inner
+            .path_recovery_streaks
+            .read()
+            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
 
         let mut snapshots = Vec::with_capacity(ids.len());
         let mut updates = Vec::new();
@@ -843,7 +863,9 @@ impl MultipathSession {
                 continue;
             };
             let current = states.get(&id).copied().unwrap_or(PathState::Active);
-            let estimated = EstimatedPathMetrics::derive(&path_counters.observed, 0, 0);
+            let failures = probe_failures.get(&id).copied().unwrap_or(0);
+            let streak = recovery_streaks.get(&id).copied().unwrap_or(0);
+            let estimated = EstimatedPathMetrics::derive(&path_counters.observed, failures, streak);
             let next = evaluate_path_health(
                 current,
                 &path_counters.observed,
@@ -927,6 +949,32 @@ impl MultipathSession {
 
     pub(crate) fn downgrade(&self) -> WeakMultipathSession {
         WeakMultipathSession(Arc::downgrade(&self.inner))
+    }
+
+    pub(crate) fn path_ids(&self) -> Vec<PathId> {
+        self.inner
+            .current_conn()
+            .map_or_else(Vec::new, |c| c.path_ids())
+    }
+
+    pub(crate) fn record_probe_failure(&self, path_id: PathId) {
+        if let Ok(mut failures) = self.inner.path_probe_failures.write() {
+            let entry = failures.entry(path_id).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        if let Ok(mut streaks) = self.inner.path_recovery_streaks.write() {
+            streaks.insert(path_id, 0);
+        }
+    }
+
+    pub(crate) fn record_probe_success(&self, path_id: PathId) {
+        if let Ok(mut failures) = self.inner.path_probe_failures.write() {
+            failures.insert(path_id, 0);
+        }
+        if let Ok(mut streaks) = self.inner.path_recovery_streaks.write() {
+            let entry = streaks.entry(path_id).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
     }
 
     pub(crate) fn path_advertised_status(&self, path_id: PathId) -> MultipathPathStatus {
@@ -1358,6 +1406,12 @@ impl MultipathSessionInner {
         if let Ok(mut statuses) = self.path_statuses.write() {
             statuses.clear();
             statuses.insert(PathId::new(0), MultipathPathStatus::Available);
+        }
+        if let Ok(mut failures) = self.path_probe_failures.write() {
+            failures.clear();
+        }
+        if let Ok(mut streaks) = self.path_recovery_streaks.write() {
+            streaks.clear();
         }
         if let Ok(mut abort_guard) = self.redundant_abort.lock()
             && let Some(abort) = abort_guard.take()
