@@ -380,6 +380,41 @@ async fn run_lossy(args: &[String]) -> Result<(), DynErr> {
     Ok(())
 }
 
+async fn wait_for_multipath_failover(
+    session: &hodion::MultipathSession,
+    events: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
+) -> Result<(), DynErr> {
+    let close_wait = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await {
+                Ok(SessionEvent::PathClosed { path_id }) if path_id == PathId::new(0) => break,
+                Ok(ev) => println!("  mp event: {ev:?}"),
+                Err(_) => return Err(String::from("event channel closed before PathClosed(0)")),
+            }
+        }
+        if session.state() != SessionState::Active {
+            loop {
+                match events.recv().await {
+                    Ok(SessionEvent::StateChanged {
+                        to: SessionState::Active,
+                        ..
+                    }) => break,
+                    Ok(ev) => println!("  mp event (post-close): {ev:?}"),
+                    Err(_) => {
+                        return Err(String::from(
+                            "event channel closed waiting for surviving path Active",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok::<(), String>(())
+    })
+    .await;
+    close_wait??;
+    Ok(())
+}
+
 async fn run_failover_multipath(
     peer: PeerId,
     mp_p0: SocketAddr,
@@ -406,15 +441,16 @@ async fn run_failover_multipath(
         health_poll_interval: Duration::from_millis(120),
         interface_poll_interval: Duration::from_millis(200),
         health: PathHealthConfig {
-            suspect_silence: Duration::from_millis(350),
+            suspect_silence: Duration::from_millis(500),
             suspect_probe_failures: 1,
             failed_probe_failures: 2,
+            recovery_successes_required: 1,
             ..PathHealthConfig::default()
         },
         probe: ProbePolicy {
             base_interval: Duration::from_millis(150),
             max_interval: Duration::from_millis(400),
-            validation_interval: Duration::from_millis(100),
+            validation_interval: Duration::from_millis(200),
             anti_amplification_factor: 3,
         },
         ..PathManagerConfig::default()
@@ -448,18 +484,8 @@ async fn run_failover_multipath(
 
     let drop_started = Instant::now();
     std::fs::write(trigger_file, "DROP_LINK_0\n")?;
-    let close_wait = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match events.recv().await {
-                Ok(SessionEvent::PathClosed { path_id }) if path_id == PathId::new(0) => break,
-                Ok(ev) => println!("  mp event: {ev:?}"),
-                Err(_) => return Err(String::from("event channel closed before PathClosed(0)")),
-            }
-        }
-        Ok::<(), String>(())
-    })
-    .await;
-    close_wait??;
+    wait_for_multipath_failover(&session, &mut events).await?;
+    print_path_snapshots("post-failover", &session);
     let failover_ms = drop_started.elapsed().as_secs_f64() * 1000.0;
 
     let mut post = session.open_stream(StreamIntent::Interactive).await?;
