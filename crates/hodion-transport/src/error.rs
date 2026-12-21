@@ -4,6 +4,7 @@ use hodion_core::{CloseReason, PeerId};
 use thiserror::Error;
 
 /// Errors produced by transport backends.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// Failed to build the TLS 1.3 or QUIC transport configuration.

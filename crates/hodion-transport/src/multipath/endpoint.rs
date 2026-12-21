@@ -3,7 +3,7 @@
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
-use hodion_core::{Keypair, PeerId};
+use hodion_core::{DynamicAuthPolicy, Keypair, PeerId};
 use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use noq::{ClientConfig, Endpoint, EndpointConfig, ServerConfig, TransportConfig, VarInt};
 
@@ -18,6 +18,7 @@ use crate::quic::tls::{HODION_SNI, build_client_tls_config, build_server_tls_con
 pub struct MultipathEndpoint {
     endpoint: Endpoint,
     keypair: Keypair,
+    auth_policy: DynamicAuthPolicy,
     transport_config: Arc<TransportConfig>,
 }
 
@@ -34,7 +35,8 @@ impl MultipathEndpoint {
         config: &MultipathConfig,
     ) -> Result<Self, TransportError> {
         let transport_config = config.to_noq_transport()?;
-        let server_tls = build_server_tls_config(&keypair, config.auth_policy.clone())?;
+        let auth_policy = config.resolved_auth_policy();
+        let server_tls = build_server_tls_config(&keypair, auth_policy.clone())?;
         let server_crypto = QuicServerConfig::try_from(server_tls)
             .map_err(|err| TransportError::TlsConfig(err.to_string()))?;
         let mut server_config = ServerConfig::with_crypto(Arc::new(server_crypto));
@@ -44,6 +46,7 @@ impl MultipathEndpoint {
         Ok(Self {
             endpoint,
             keypair,
+            auth_policy,
             transport_config,
         })
     }
@@ -61,7 +64,8 @@ impl MultipathEndpoint {
         config: &MultipathConfig,
     ) -> Result<Self, TransportError> {
         let transport_config = config.to_noq_transport()?;
-        let server_tls = build_server_tls_config(&keypair, config.auth_policy.clone())?;
+        let auth_policy = config.resolved_auth_policy();
+        let server_tls = build_server_tls_config(&keypair, auth_policy.clone())?;
         let server_crypto = QuicServerConfig::try_from(server_tls)
             .map_err(|err| TransportError::TlsConfig(err.to_string()))?;
         let mut server_config = ServerConfig::with_crypto(Arc::new(server_crypto));
@@ -79,8 +83,16 @@ impl MultipathEndpoint {
         Ok(Self {
             endpoint,
             keypair,
+            auth_policy,
             transport_config,
         })
+    }
+
+    /// Returns the shared live [`DynamicAuthPolicy`] enforced by this
+    /// endpoint's TLS 1.3 verifier.
+    #[must_use]
+    pub fn auth_policy(&self) -> DynamicAuthPolicy {
+        self.auth_policy.clone()
     }
 
     /// Returns the local UDP socket address bound by this endpoint.

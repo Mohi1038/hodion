@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hodion_core::{ObservedPathMetrics, PathId, PeerAuthPolicy};
+use hodion_core::{DynamicAuthPolicy, ObservedPathMetrics, PathId, PeerAuthPolicy};
 use noq::{IdleTimeout, PathStatus, StreamAffinity, TransportConfig};
 
 use crate::error::TransportError;
@@ -94,6 +94,9 @@ pub struct MultipathConfig {
     pub datagram_receive_buffer_size: Option<usize>,
     /// Authorization policy applied to incoming authenticated clients.
     pub auth_policy: PeerAuthPolicy,
+    /// Optional shared hot-reloadable authorization policy overriding
+    /// `auth_policy` when set.
+    pub dynamic_auth_policy: Option<DynamicAuthPolicy>,
 }
 
 impl Default for MultipathConfig {
@@ -106,11 +109,18 @@ impl Default for MultipathConfig {
             max_concurrent_uni_streams: 100,
             datagram_receive_buffer_size: Some(65_536),
             auth_policy: PeerAuthPolicy::AllowAnyAuthenticated,
+            dynamic_auth_policy: None,
         }
     }
 }
 
 impl MultipathConfig {
+    /// Resolves the shared hot-reloadable policy handle for this endpoint.
+    pub(crate) fn resolved_auth_policy(&self) -> DynamicAuthPolicy {
+        self.dynamic_auth_policy
+            .clone()
+            .unwrap_or_else(|| DynamicAuthPolicy::new(self.auth_policy.clone()))
+    }
     /// Converts this configuration into a `noq::TransportConfig`.
     pub(crate) fn to_noq_transport(&self) -> Result<Arc<TransportConfig>, TransportError> {
         let mut transport = TransportConfig::default();

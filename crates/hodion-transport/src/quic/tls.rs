@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use hodion_core::{Keypair, PeerAuthPolicy, PeerId};
+use hodion_core::{DynamicAuthPolicy, Keypair, PeerId};
 use rustls::client::AlwaysResolvesClientRawPublicKeys;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, ring, verify_tls13_signature_with_raw_key};
@@ -176,7 +176,7 @@ impl ServerCertVerifier for HodionServerVerifier {
 
 #[derive(Debug)]
 struct HodionClientVerifier {
-    auth_policy: PeerAuthPolicy,
+    auth_policy: DynamicAuthPolicy,
     algs: WebPkiSupportedAlgorithms,
 }
 
@@ -260,7 +260,7 @@ fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
 /// mandatory mutual authentication and 0-RTT disabled.
 pub(crate) fn build_server_tls_config(
     keypair: &Keypair,
-    auth_policy: PeerAuthPolicy,
+    auth_policy: DynamicAuthPolicy,
 ) -> Result<ServerConfig, TransportError> {
     let provider = ring_provider();
     let algs = provider.signature_verification_algorithms;

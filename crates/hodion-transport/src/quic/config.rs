@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hodion_core::PeerAuthPolicy;
+use hodion_core::{DynamicAuthPolicy, PeerAuthPolicy};
 use quinn::{IdleTimeout, TransportConfig};
 
 use crate::error::TransportError;
@@ -26,6 +26,9 @@ pub struct QuicConfig {
     pub allow_migration: bool,
     /// Authorization policy applied to incoming authenticated clients.
     pub auth_policy: PeerAuthPolicy,
+    /// Optional shared hot-reloadable authorization policy overriding
+    /// `auth_policy` when set.
+    pub dynamic_auth_policy: Option<DynamicAuthPolicy>,
 }
 
 impl Default for QuicConfig {
@@ -38,11 +41,18 @@ impl Default for QuicConfig {
             datagram_receive_buffer_size: Some(65_536),
             allow_migration: true,
             auth_policy: PeerAuthPolicy::AllowAnyAuthenticated,
+            dynamic_auth_policy: None,
         }
     }
 }
 
 impl QuicConfig {
+    /// Resolves the shared hot-reloadable policy handle for this endpoint.
+    pub(crate) fn resolved_auth_policy(&self) -> DynamicAuthPolicy {
+        self.dynamic_auth_policy
+            .clone()
+            .unwrap_or_else(|| DynamicAuthPolicy::new(self.auth_policy.clone()))
+    }
     /// Converts this configuration into a `quinn::TransportConfig`.
     pub(crate) fn to_quinn_transport(&self) -> Result<Arc<TransportConfig>, TransportError> {
         let mut transport = TransportConfig::default();
