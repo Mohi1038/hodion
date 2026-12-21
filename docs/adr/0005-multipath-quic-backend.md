@@ -41,3 +41,13 @@ Conditions attached to this decision:
 - Minimal build toolchain requirements (no `cmake` required on contributor machines).
 - MSRV rises from `1.85` to `1.89` in Phase 4.
 - Custom scheduler hookability in `noq-proto` remains an explicit Phase 4 entry gate.
+
+## Phase 4 Entry Gate Verification (2026-12-21)
+
+Verified directly against `noq 1.7.0` and `noq-proto 1.7.0`:
+- `TransportConfig::max_concurrent_multipath_paths(N)` negotiates `draft-ietf-quic-multipath`.
+- `Connection::open_path(FourTuple, PathStatus)` opens simultaneous paths with independent congestion control and RTT state.
+- `Connection::path_stats(PathId)` exposes per-path `rtt`, `cwnd`, `sent_packets`, `lost_packets`, `bandwidth_estimate`, `congestion_events`, `udp_tx`, `udp_rx`, and `frame_tx.stream`/`frame_rx.stream`.
+- `SendStream::set_affinity(StreamAffinity::Sticky(path_id) | Any | Block)` pins streams directly onto HODION-selected paths.
+- `noq::crypto::rustls::{QuicServerConfig, QuicClientConfig}` accepts HODION's existing pure-Rust RFC 7250 Ed25519 RPK verifier without duplicating cryptography.
+- Workspace MSRV bumped to `1.89`, and `noq 1.7.0` is integrated alongside `quinn 0.11.12` inside `hodion-transport` (keeping both single-path migration and concurrent multipath available for Phase 5 head-to-head benchmarking).

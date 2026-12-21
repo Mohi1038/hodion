@@ -136,20 +136,14 @@ Separates **observed** metrics from **estimated** metrics to prevent feedback lo
 | `Failed` | `Validating`, `Closed` | Unusable; may re-validate if interface/route returns |
 | `Closed` | *(none)* | Terminal state |
 
-### 4.5 Multipath Scheduler (Designed — Phase 4)
-Implemented as a pure, sans-I/O policy engine inside `hodion-core` (or extracted crate when warranted) consuming:
-- Read-only snapshots of validated paths (`PathState`, RTT/loss/cwnd, `InterfaceKind`, `InterfaceCost`).
-- Per-stream `StreamIntent`:
-  - `Interactive` — lowest-RTT stable path; avoid HoL stalls.
-  - `Bulk` — aggregate multiple compatible paths only when beneficial to goodput and reorder buffers.
-  - `Redundant` — duplicate critical small payloads across distinct active paths.
-  - `Background` — avoid `InterfaceCost::Metered` paths when unmetered alternatives exist.
+### 4.5 Multipath Scheduler (`hodion-core` & `hodion` — Tested in Phase 4)
+Implemented as a pure, sans-I/O policy engine inside `hodion-core` (`SchedulerPolicy`, `MultipathScheduler`) consuming read-only `PathSnapshot`s (`PathState`, `PathCost`, `ObservedPathMetrics`, `EstimatedPathMetrics`) and `StreamIntent`:
+- `Interactive` — `Pin` to the lowest-RTT stable active path (`StreamAffinity::Sticky`).
+- `Bulk` — `Aggregate` compatible active paths whose `srtt <= fastest_srtt * max_asymmetry_ratio` (default `2.5×`) and `loss_rate < max_aggregate_loss_rate` (default `5%`); otherwise `Pin` to the fastest path to avoid asymmetric HoL stalls (`BLEST`-inspired gating).
+- `Redundant` — `Duplicate` across up to `redundant_replicas` distinct active paths, framed with an 8-byte big-endian sequence ID and drained concurrently inside `MultipathSession::recv_redundant` (bounded `JoinSet` of 64 readers) so a stalled lower-numbered stream on a blackholed path cannot HoL-block a higher-numbered replica on a healthy path (RFC 9000 §2.1).
+- `Background` — excludes `PathCost::Metered` paths when non-metered usable paths exist; when only `Metered` paths remain, returns `PathDirective::Defer` if `strict_metered_guard` is `true`, otherwise falls back to the best metered path.
 
-Planned policy progression (each benchmarked against single-path baseline):
-1. `PrimaryBackup` (Phase 3–4 baseline)
-2. `MinRtt` (Multipath baseline)
-3. `Redundant` (for `StreamIntent::Redundant`)
-4. Asymmetric HoL-avoiding scheduler (BLEST/ECF-inspired, evaluated against `MinRtt` in Phase 4–5)
+Implemented baseline policies: `PrimaryBackup`, `MinRtt`, `Redundant { max_replicas }`, and `IntentAware(IntentSchedulerConfig)`.
 
 ### 4.6 Transport Abstraction (`hodion-transport` — Capabilities Tested; Adapters Designed)
 

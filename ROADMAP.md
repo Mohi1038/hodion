@@ -58,7 +58,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 3 — Path Failure Detection, Migration & Session Continuity *(Implemented & Tested — Loopback/Simulated; Real Multi-NIC Pending)*
+## Phase 3 — Path Failure Detection, Migration & Session Continuity *(Completed for Loopback/Simulated; Real Multi-NIC Pending)*
 
 **Deliverables:**
 - Fast path failure detection with hysteresis to prevent flapping.
@@ -72,7 +72,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling *(Next)*
+## Phase 4 — Concurrent Multipath & Intent-Driven Scheduling *(Implemented & Tested — Pending Benchmarks)*
 
 **Deliverables:**
 - Selected Multipath QUIC backend (`noq` or `tquic` per Phase 2/3 ADR) integrated behind `hodion-transport`.
@@ -91,7 +91,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 5 — Performance, Reliability Benchmarks & Hardening
+## Phase 5 — Performance, Reliability Benchmarks & Hardening *(Next)*
 
 **Deliverables:**
 - Reproducible Criterion + Linux `netns` / `tc netem` benchmark suite measuring:

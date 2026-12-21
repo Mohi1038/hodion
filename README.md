@@ -4,8 +4,8 @@
 
 Modern devices routinely carry multiple IP-capable interfaces (Ethernet, Wi-Fi, 4G/5G cellular, USB tethering), yet most applications remain tied to a single OS default route and a transient IP/port 4-tuple. When links degrade or switch, applications absorb the failure. HODION aims to provide the missing **multi-interface control plane and intent-driven multipath session layer** above standardized encrypted transports (QUIC and Multipath QUIC).
 
-> **Project status:** Phase 3 — Path Failure Detection, Migration & Session Continuity.
-> Live RFC 9000 QUIC connection migration via OS-interface-pinned socket rebind (preserving open streams), deterministic failover ranking, exponential-backoff authenticated session recovery across simulated blackhole outages (preserving `SessionId` and pinned `PeerId`), mutual Ed25519 RPK TLS 1.3 authentication, OS interface discovery/watching, per-NIC UDP socket binding, and telemetry are implemented and tested. Concurrent multipath (`noq` per [ADR-0005](docs/adr/0005-multipath-quic-backend.md)) and intent-driven scheduling remain planned for Phase 4; Linux `netns` link-down and physical multi-NIC roaming tests remain tracked in [ROADMAP.md](ROADMAP.md).
+> **Project status:** Phase 4 — Concurrent Multipath & Intent-Driven Scheduling.
+> Concurrent Multipath QUIC (`noq 1.7.0`, `draft-ietf-quic-multipath`) reusing HODION's RFC 7250 Ed25519 RPK TLS 1.3 verifier is implemented and tested alongside the single-path `quinn` backend (live RFC 9000 socket rebind migration + automatic authenticated outage recovery). Per-stream `StreamIntent` scheduling (`Interactive`, `Bulk` with asymmetric HoL gating, `Redundant` with concurrent bounded deduplication, and `Background` with metered-cost policy) is verified directly on wire `stream_frames_tx` counters over simulated loopback proxies. Benchmarks (`netns`/`tc netem`, Criterion) and API stabilization remain planned for Phases 5–6. See [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -62,8 +62,9 @@ HODION tracks every component with explicit maturity stages:
 | Live QUIC socket/interface rebind & path migration (`migrate_session_to_*`) | `hodion-transport` / `hodion` | Tested | Preserves open streams (RFC 9000 `PATH_CHALLENGE`); tested on loopback `lo0` |
 | Failover ranking & `RecoveryPolicy` (`select_failover_action`) | `hodion-core` | Tested | Deterministic ranking + capped exponential backoff |
 | Session health eval & auto authenticated recovery (`connect_peer_with_recovery`) | `hodion` | Tested | `Active → Recovering → Active`; tested with **simulated** blackhole |
-| Multipath QUIC backend (`noq` selected per [ADR-0005](docs/adr/0005-multipath-quic-backend.md)) | `hodion-transport` | Designed | Integration scheduled for Phase 4 (MSRV → 1.89) |
-| Intent-aware multipath scheduler | `hodion-core` | Designed | Phase 4 |
+| Multipath QUIC backend (`noq 1.7.0`, `MultipathEndpoint` / `MultipathConnection`) | `hodion-transport` | Tested | Reuses RFC 7250 RPK auth; verified `StreamAffinity` & `PathStats` ([ADR-0005](docs/adr/0005-multipath-quic-backend.md)) |
+| Intent-aware multipath scheduler & `RedundantDeduplicator` | `hodion-core` | Tested | `PrimaryBackup`, `MinRtt`, `Redundant`, `IntentAware` (HoL gate + metered guard) |
+| `MultipathNode`, `MultipathSession`, concurrent `recv_redundant` | `hodion` | Tested | Avoids RFC 9000 §2.1 HoL stall; tested on simulated loopback proxies |
 | Benchmark suite (`netns` / `tc netem`) | `benches/` | Planned | Phase 5 |
 
 ---
@@ -97,7 +98,7 @@ hodion/
 
 ## Build & Verification
 
-Requires Rust `1.85+` (Edition 2024). Currently verified on stable `rustc 1.100.1`.
+Requires Rust `1.89+` (Edition 2024; bumped from `1.85` per [ADR-0005](docs/adr/0005-multipath-quic-backend.md)). Currently verified on stable `rustc 1.100.1`.
 
 ```bash
 cargo fmt --all -- --check
@@ -106,6 +107,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p hodion --example ping_pong
 cargo run -p hodion --example live_migration
+cargo run -p hodion --example multipath_intents
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
