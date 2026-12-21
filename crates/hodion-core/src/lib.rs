@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod capability;
+mod dedup;
 mod error;
 mod failover;
 mod identity;
@@ -32,6 +33,7 @@ mod scheduler;
 mod session;
 
 pub use capability::TransportCapabilities;
+pub use dedup::{DEFAULT_DEDUP_WINDOW, RedundantDeduplicator};
 pub use error::InvalidStateTransition;
 pub use failover::{FailoverConfig, FailoverDecision, select_failover_action};
 pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
