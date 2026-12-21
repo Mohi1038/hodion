@@ -11,6 +11,9 @@
 //! - `--roam-stun [secs]` validates a single-NIC live Wi-Fi handoff (e.g.,
 //!   Home Wi-Fi -> phone hotspot) via `InterfaceWatcher` and `IP_BOUND_IF`
 //!   STUN probes. This is distinct from simultaneous dual-NIC validation.
+//! - `--listen-dual <port> [--key-file <path>]` and
+//!   `--connect-dual <peer_hex> <addr_a> <addr_b> [--duration <secs>]`
+//!   validate simultaneous dual-NIC multipath sessions across two real hosts.
 //!
 //! Usage:
 //! ```text
@@ -19,33 +22,49 @@
 //! cargo run -p hodion --example physical_dual_nic --offline -- --stun stun.l.google.com:19302
 //! cargo run -p hodion --example physical_dual_nic --offline -- --watch-roaming 15
 //! cargo run -p hodion --example physical_dual_nic --offline -- --roam-stun 90
+//! cargo run -p hodion --example physical_dual_nic --offline -- --listen-dual 4646
+//! cargo run -p hodion --example physical_dual_nic --offline -- --connect-dual <peer_hex> <addr_a> <addr_b> --duration 15
 //! ```
 
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hodion::{
-    InterfaceEvent, InterfaceKind, InterfaceOperationalState, InterfaceWatcher, Keypair,
-    MultipathNode, MultipathPathStatus, NetworkInterface, Node, PathId, SessionEvent, StreamIntent,
+    EndpointFilterPolicy, InterfaceEvent, InterfaceKind, InterfaceOperationalState,
+    InterfaceWatcher, Keypair, MultipathNode, MultipathPathStatus, NetworkInterface, Node, PathId,
+    PathManagerConfig, PeerId, RecoveryPolicy, SessionEvent, StaticPeerLocator, StreamIntent,
     bind_udp_to_interface, discover_interfaces, discover_reflexive_addr,
-    interface_cost_to_path_cost,
+    interface_cost_to_path_cost, load_or_generate_keypair,
 };
 use tokio::net::UdpSocket;
 
 const DEFAULT_STUN_SERVER: &str = "stun.l.google.com:19302";
 const DEFAULT_ROAM_STUN_SECS: u64 = 90;
+const DEFAULT_DUAL_CONNECT_SECS: u64 = 15;
 const STUN_TIMEOUT: Duration = Duration::from_secs(3);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const ROAM_STUN_RETRIES: u32 = 10;
 const ROAM_STUN_RETRY_DELAY: Duration = Duration::from_millis(500);
 const ROAM_STUN_PER_TRY_TIMEOUT: Duration = Duration::from_secs(2);
 
+struct ConnectDualOpts {
+    peer_hex: String,
+    addr_a: String,
+    addr_b: String,
+    duration_secs: u64,
+}
+
 struct CliOptions {
     stun_server: Option<String>,
     watch_secs: Option<u64>,
     roam_stun_secs: Option<u64>,
+    listen_dual_port: Option<u16>,
+    key_file: Option<PathBuf>,
+    connect_dual: Option<ConnectDualOpts>,
 }
 
 struct NicCandidate {
@@ -53,10 +72,24 @@ struct NicCandidate {
     ipv4: Ipv4Addr,
 }
 
+fn parse_next_arg<'a>(args: &'a [String], idx: &mut usize, flag: &str) -> Result<&'a str, String> {
+    let raw = args
+        .get(*idx + 1)
+        .ok_or_else(|| format!("{flag} requires an argument"))?;
+    *idx += 1;
+    Ok(raw.as_str())
+}
+
 fn parse_args() -> Result<CliOptions, String> {
-    let mut stun_server = None;
-    let mut watch_secs = None;
-    let mut roam_stun_secs = None;
+    let mut opts = CliOptions {
+        stun_server: None,
+        watch_secs: None,
+        roam_stun_secs: None,
+        listen_dual_port: None,
+        key_file: None,
+        connect_dual: None,
+    };
+    let mut duration_secs = DEFAULT_DUAL_CONNECT_SECS;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -65,21 +98,18 @@ fn parse_args() -> Result<CliOptions, String> {
                 if let Some(next) = args.get(i + 1)
                     && !next.starts_with("--")
                 {
-                    stun_server = Some(next.clone());
+                    opts.stun_server = Some(next.clone());
                     i += 1;
                 } else {
-                    stun_server = Some(String::from(DEFAULT_STUN_SERVER));
+                    opts.stun_server = Some(String::from(DEFAULT_STUN_SERVER));
                 }
             }
             "--watch-roaming" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| String::from("--watch-roaming requires <secs>"))?;
-                let secs = raw
-                    .parse::<u64>()
-                    .map_err(|err| format!("invalid --watch-roaming value '{raw}': {err}"))?;
-                watch_secs = Some(secs);
-                i += 1;
+                let raw = parse_next_arg(&args, &mut i, "--watch-roaming")?;
+                opts.watch_secs = Some(
+                    raw.parse::<u64>()
+                        .map_err(|err| format!("invalid --watch-roaming value '{raw}': {err}"))?,
+                );
             }
             "--roam-stun" => {
                 if let Some(next) = args.get(i + 1)
@@ -91,15 +121,43 @@ fn parse_args() -> Result<CliOptions, String> {
                     if secs == 0 {
                         return Err(String::from("--roam-stun <secs> must be > 0"));
                     }
-                    roam_stun_secs = Some(secs);
+                    opts.roam_stun_secs = Some(secs);
                     i += 1;
                 } else {
-                    roam_stun_secs = Some(DEFAULT_ROAM_STUN_SECS);
+                    opts.roam_stun_secs = Some(DEFAULT_ROAM_STUN_SECS);
                 }
+            }
+            "--listen-dual" => {
+                let raw = parse_next_arg(&args, &mut i, "--listen-dual")?;
+                opts.listen_dual_port = Some(
+                    raw.parse::<u16>()
+                        .map_err(|err| format!("invalid --listen-dual port '{raw}': {err}"))?,
+                );
+            }
+            "--key-file" => {
+                let raw = parse_next_arg(&args, &mut i, "--key-file")?;
+                opts.key_file = Some(PathBuf::from(raw));
+            }
+            "--duration" => {
+                let raw = parse_next_arg(&args, &mut i, "--duration")?;
+                duration_secs = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --duration value '{raw}': {err}"))?;
+            }
+            "--connect-dual" => {
+                let peer_hex = parse_next_arg(&args, &mut i, "--connect-dual")?.to_owned();
+                let addr_a = parse_next_arg(&args, &mut i, "--connect-dual")?.to_owned();
+                let addr_b = parse_next_arg(&args, &mut i, "--connect-dual")?.to_owned();
+                opts.connect_dual = Some(ConnectDualOpts {
+                    peer_hex,
+                    addr_a,
+                    addr_b,
+                    duration_secs,
+                });
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: physical_dual_nic [--stun [host:port]] [--watch-roaming <secs>] [--roam-stun [secs]]"
+                    "Usage: physical_dual_nic [--stun [host:port]] [--watch-roaming <secs>] [--roam-stun [secs]] [--listen-dual <port> [--key-file <path>]] [--connect-dual <peer_hex> <addr_a> <addr_b> [--duration <secs>]]"
                 );
                 std::process::exit(0);
             }
@@ -109,11 +167,10 @@ fn parse_args() -> Result<CliOptions, String> {
         }
         i += 1;
     }
-    Ok(CliOptions {
-        stun_server,
-        watch_secs,
-        roam_stun_secs,
-    })
+    if let Some(ref mut connect) = opts.connect_dual {
+        connect.duration_secs = duration_secs;
+    }
+    Ok(opts)
 }
 
 fn select_physical_ipv4_candidates(interfaces: &[NetworkInterface]) -> Vec<NicCandidate> {
@@ -692,6 +749,103 @@ async fn run_roam_stun(
     }
 }
 
+async fn run_listen_dual(
+    port: u16,
+    key_file: Option<&std::path::Path>,
+    candidates: &[NicCandidate],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let kp = match key_file {
+        Some(path) => load_or_generate_keypair(path)?,
+        None => Keypair::generate()?,
+    };
+    let peer_id = kp.peer_id();
+    let server = MultipathNode::builder()
+        .identity(kp)
+        .bind_addr(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)))
+        .build()?;
+    let listen_port = server.local_addr()?.port();
+    println!("\n=== Cross-Device Dual-NIC Multipath Echo Server ===");
+    println!("  PEER_ID={}", peer_id.to_hex());
+    for cand in candidates {
+        println!("  LISTEN={} ({})", SocketAddr::from((cand.ipv4, listen_port)), cand.iface.name);
+    }
+    if candidates.is_empty() {
+        println!("  LISTEN=0.0.0.0:{listen_port}");
+    }
+    let _ = std::io::stdout().flush();
+
+    while let Ok(Some(session)) = server.accept().await {
+        println!(
+            "  accepted session {} from peer {}",
+            session.id(),
+            session.remote_peer().short_hex()
+        );
+        tokio::spawn(async move {
+            while let Ok(mut stream) = session.accept_stream().await {
+                let Ok(data) = stream.read_to_end(64 * 1024).await else {
+                    break;
+                };
+                if stream.write_all(&data).await.is_err() || stream.finish().is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+async fn run_connect_dual(opts: &ConnectDualOpts) -> Result<(), Box<dyn std::error::Error>> {
+    let peer: PeerId = opts.peer_hex.parse()?;
+    let addr_a: SocketAddr = opts.addr_a.parse()?;
+    let addr_b: SocketAddr = opts.addr_b.parse()?;
+    println!("\n=== Cross-Device Dual-NIC Multipath Client ({}s) ===", opts.duration_secs);
+
+    let client = MultipathNode::builder()
+        .identity(Keypair::generate()?)
+        .bind_addr(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))
+        .build()?;
+    let mut locator = StaticPeerLocator::new();
+    locator.insert(peer, addr_a);
+    locator.insert(peer, addr_b);
+    let session = client
+        .connect_managed(
+            peer,
+            Arc::new(locator),
+            EndpointFilterPolicy::local_testing(),
+            RecoveryPolicy::default(),
+            PathManagerConfig::default(),
+        )
+        .await?;
+    let mut events = session.subscribe_events();
+    let deadline = Instant::now() + Duration::from_secs(opts.duration_secs);
+    let mut seq = 0_u64;
+
+    while Instant::now() < deadline {
+        while let Ok(ev) = events.try_recv() {
+            println!("  event: {ev:?}");
+        }
+        seq += 1;
+        let payload = format!("dual-echo-{seq}");
+        let mut st = session.open_stream(StreamIntent::Interactive).await?;
+        st.write_all(payload.as_bytes()).await?;
+        st.finish()?;
+        let reply = st.read_to_end(1024).await?;
+        println!(
+            "  [{seq}] echo={} paths={} state={:?}",
+            String::from_utf8_lossy(&reply),
+            session.path_snapshots().len(),
+            session.state()
+        );
+        let _ = std::io::stdout().flush();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    print_path_snapshots(&session);
+    session.close("cross-device dual test complete");
+    client.close();
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opts = parse_args().map_err(std::io::Error::other)?;
@@ -706,6 +860,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let candidates = select_physical_ipv4_candidates(&interfaces);
+    if let Some(port) = opts.listen_dual_port {
+        return run_listen_dual(port, opts.key_file.as_deref(), &candidates).await;
+    }
+    if let Some(ref connect) = opts.connect_dual {
+        return run_connect_dual(connect).await;
+    }
     if let Some(secs) = opts.roam_stun_secs {
         let server = opts.stun_server.as_deref().unwrap_or(DEFAULT_STUN_SERVER);
         return run_roam_stun(&candidates, server, secs).await;
