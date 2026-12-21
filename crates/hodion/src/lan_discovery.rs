@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hodion_core::{
     CandidateEndpoint, DEFAULT_LAN_DISCOVERY_PORT, DEFAULT_LAN_MULTICAST_ADDR, EndpointSource,
-    Keypair, LAN_BEACON_LEN, LanBeacon, PeerId,
+    Keypair, LAN_BEACON_LEN, LanBeacon, PeerId, ReplayCache, ReplayVerdict,
 };
 use hodion_net::bind_lan_multicast_socket;
 use tokio::net::UdpSocket;
@@ -46,6 +46,9 @@ pub struct LanDiscoveryConfig {
     pub max_future_skew_secs: u64,
     /// Upper bound on cached peers to prevent memory exhaustion.
     pub max_peers: usize,
+    /// Maximum `(peer, nonce)` pairs retained to reject replayed beacons.
+    /// When full of live entries, further beacons are ignored (fail closed).
+    pub replay_cache_entries: usize,
 }
 
 impl Default for LanDiscoveryConfig {
@@ -60,6 +63,7 @@ impl Default for LanDiscoveryConfig {
             max_age_secs: 120,
             max_future_skew_secs: 30,
             max_peers: 256,
+            replay_cache_entries: 16_384,
         }
     }
 }
@@ -214,6 +218,12 @@ async fn run_lan_loop(
     let mut ticker = tokio::time::interval(config.announce_interval.max(MIN_ANNOUNCE_INTERVAL));
     ticker.tick().await;
     let mut buf = [0_u8; RECV_BUF_LEN];
+    let mut replay = ReplayCache::new(
+        config
+            .max_age_secs
+            .saturating_add(config.max_future_skew_secs),
+        config.replay_cache_entries,
+    );
 
     loop {
         tokio::select! {
@@ -243,6 +253,12 @@ async fn run_lan_loop(
                     config.max_future_skew_secs,
                 ) {
                     Ok(beacon) if beacon.peer_id != inner.local_peer_id => {
+                        if replay.check_and_insert(beacon.peer_id, beacon.nonce, unix_now_secs())
+                            != ReplayVerdict::Fresh
+                        {
+                            tracing::debug!(%src, "ignored replayed LAN discovery beacon");
+                            continue;
+                        }
                         let candidate_addr = SocketAddr::new(src.ip(), beacon.port);
                         record_peer(&inner, beacon.peer_id, candidate_addr, Instant::now());
                     }
