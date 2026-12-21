@@ -64,7 +64,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
 
       - name: Run end-to-end Linux netns validation
-        run: sudo -E env "PATH=$PATH" ./scripts/run_netns_validation.sh
+        run: sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" ./scripts/run_netns_validation.sh
 
   msrv:
     name: MSRV (Rust 1.89)
