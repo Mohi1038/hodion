@@ -79,6 +79,7 @@
 
 mod capability;
 mod dedup;
+mod discovery;
 mod error;
 mod failover;
 mod identity;
@@ -94,6 +95,10 @@ mod session;
 
 pub use capability::TransportCapabilities;
 pub use dedup::{DEFAULT_DEDUP_WINDOW, RedundantDeduplicator};
+pub use discovery::{
+    DEFAULT_LAN_DISCOVERY_PORT, DEFAULT_LAN_MULTICAST_ADDR, LAN_BEACON_LEN, LanBeacon,
+    LanBeaconError,
+};
 pub use error::InvalidStateTransition;
 pub use failover::{FailoverConfig, FailoverDecision, select_failover_action};
 pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
