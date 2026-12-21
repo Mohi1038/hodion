@@ -92,6 +92,7 @@ mod path_manager;
 mod probe;
 mod recovery;
 mod relay;
+mod replay;
 mod scheduler;
 mod session;
 
@@ -133,6 +134,7 @@ pub use relay::{
     RelayFrame, RelayFrameError, decode_relay_frame, encode_relay_ack, encode_relay_forward,
     encode_relay_register,
 };
+pub use replay::{ReplayCache, ReplayVerdict};
 pub use scheduler::{
     IntentSchedulerConfig, MultipathScheduler, PathCost, PathDirective, PathSnapshot,
     SchedulerPolicy,
