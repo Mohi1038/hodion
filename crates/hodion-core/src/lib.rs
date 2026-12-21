@@ -22,6 +22,7 @@ mod capability;
 mod error;
 mod identity;
 mod intent;
+mod metrics;
 mod path;
 mod session;
 
@@ -29,5 +30,8 @@ pub use capability::TransportCapabilities;
 pub use error::InvalidStateTransition;
 pub use identity::{IdentityError, Keypair, PeerAuthPolicy, PeerId, PeerIdParseError};
 pub use intent::StreamIntent;
+pub use metrics::{
+    EstimatedPathMetrics, ObservedPathMetrics, PathHealthConfig, evaluate_path_health,
+};
 pub use path::{PathId, PathState};
 pub use session::{CloseReason, SessionEvent, SessionId, SessionState};
