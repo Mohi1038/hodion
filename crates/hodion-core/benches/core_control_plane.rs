@@ -12,9 +12,10 @@ use core::time::Duration;
 use std::time::Instant;
 
 use hodion_core::{
-    EstimatedPathMetrics, IntentSchedulerConfig, Keypair, MultipathScheduler, ObservedPathMetrics,
-    PathCost, PathEndpoint, PathHealthConfig, PathId, PathRegistry, PathSnapshot, PathState,
-    PeerId, RedundantDeduplicator, SchedulerPolicy, StreamIntent, evaluate_path_health,
+    AdaptiveHedgedConfig, AdaptiveHedgedScheduler, EstimatedPathMetrics, IntentSchedulerConfig,
+    Keypair, MultipathScheduler, ObservedPathMetrics, PathCost, PathEndpoint, PathHealthConfig,
+    PathId, PathRegistry, PathSnapshot, PathState, PeerId, RedundantDeduplicator, SchedulerPolicy,
+    StreamIntent, evaluate_path_health,
 };
 
 const SAMPLES: usize = 31;
@@ -138,6 +139,27 @@ fn main() {
     });
     run_bench("scheduler/min_rtt_16", 500, 10_000, || {
         SchedulerPolicy::MinRtt.schedule(black_box(&sixteen), black_box(StreamIntent::Bulk))
+    });
+
+    let jahr = AdaptiveHedgedScheduler::new(AdaptiveHedgedConfig::default());
+    let impaired_pair = vec![
+        make_snap(0, PathState::Active, PathCost::Unmetered, 18, 0.06),
+        make_snap(1, PathState::Active, PathCost::Metered, 38, 0.0),
+    ];
+    run_bench("scheduler/jahr_2_interactive_calm", 500, 10_000, || {
+        jahr.schedule(
+            black_box(&symmetric_pair),
+            black_box(StreamIntent::Interactive),
+        )
+    });
+    run_bench("scheduler/jahr_2_interactive_impaired", 500, 10_000, || {
+        jahr.schedule(
+            black_box(&impaired_pair),
+            black_box(StreamIntent::Interactive),
+        )
+    });
+    run_bench("scheduler/jahr_16_interactive", 500, 5_000, || {
+        jahr.schedule(black_box(&sixteen), black_box(StreamIntent::Interactive))
     });
 
     let cfg = PathHealthConfig::default();

@@ -45,6 +45,29 @@ pub const fn interface_cost_to_path_cost(cost: InterfaceCost) -> PathCost {
     }
 }
 
+#[derive(Clone)]
+struct SchedulerHandle(Arc<dyn MultipathScheduler>);
+
+impl std::fmt::Debug for SchedulerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MultipathScheduler(..)")
+    }
+}
+
+impl SchedulerHandle {
+    fn from_policy(policy: SchedulerPolicy) -> Self {
+        Self(Arc::new(policy))
+    }
+
+    fn from_arc(scheduler: Arc<dyn MultipathScheduler>) -> Self {
+        Self(scheduler)
+    }
+
+    fn schedule(&self, paths: &[PathSnapshot], intent: StreamIntent) -> PathDirective {
+        self.0.schedule(paths, intent)
+    }
+}
+
 /// Builder for configuring and binding a [`MultipathNode`].
 #[derive(Debug)]
 pub struct MultipathNodeBuilder {
@@ -53,7 +76,7 @@ pub struct MultipathNodeBuilder {
     bind_interface: Option<NetworkInterface>,
     prebound_socket: Option<UdpSocket>,
     multipath_config: MultipathConfig,
-    scheduler: SchedulerPolicy,
+    scheduler: SchedulerHandle,
 }
 
 impl Default for MultipathNodeBuilder {
@@ -64,7 +87,7 @@ impl Default for MultipathNodeBuilder {
             bind_interface: None,
             prebound_socket: None,
             multipath_config: MultipathConfig::default(),
-            scheduler: SchedulerPolicy::default(),
+            scheduler: SchedulerHandle::from_policy(SchedulerPolicy::default()),
         }
     }
 }
@@ -84,7 +107,7 @@ impl MultipathNodeBuilder {
             bind_interface: None,
             prebound_socket: None,
             multipath_config: config.multipath.clone(),
-            scheduler: config.scheduler,
+            scheduler: SchedulerHandle::from_policy(config.scheduler),
         })
     }
 
@@ -134,8 +157,16 @@ impl MultipathNodeBuilder {
 
     /// Sets the default [`SchedulerPolicy`] applied to new sessions.
     #[must_use]
-    pub const fn scheduler(mut self, policy: SchedulerPolicy) -> Self {
-        self.scheduler = policy;
+    pub fn scheduler(mut self, policy: SchedulerPolicy) -> Self {
+        self.scheduler = SchedulerHandle::from_policy(policy);
+        self
+    }
+
+    /// Installs a custom [`MultipathScheduler`] implementation (such as
+    /// [`crate::AdaptiveHedgedScheduler`]) as the default for new sessions.
+    #[must_use]
+    pub fn custom_scheduler(mut self, scheduler: Arc<dyn MultipathScheduler>) -> Self {
+        self.scheduler = SchedulerHandle::from_arc(scheduler);
         self
     }
 
@@ -198,7 +229,7 @@ pub struct MultipathNode {
     local_interface: Option<String>,
     initial_path_cost: PathCost,
     endpoint: MultipathEndpoint,
-    scheduler: SchedulerPolicy,
+    scheduler: SchedulerHandle,
 }
 
 #[derive(Clone)]
@@ -263,7 +294,7 @@ impl MultipathNode {
             session_id,
             local_addr,
             conn,
-            self.scheduler,
+            self.scheduler.clone(),
             self.initial_path_cost,
             None,
         )
@@ -357,7 +388,7 @@ impl MultipathNode {
                         session_id,
                         local_addr,
                         conn,
-                        self.scheduler,
+                        self.scheduler.clone(),
                         self.initial_path_cost,
                         Some(driver),
                     );
@@ -494,7 +525,7 @@ impl MultipathNode {
             session_id,
             local_addr,
             conn,
-            self.scheduler,
+            self.scheduler.clone(),
             self.initial_path_cost,
             None,
         )?;
@@ -532,7 +563,7 @@ struct MultipathSessionInner {
     conn: RwLock<MultipathConnection>,
     local_addr: RwLock<SocketAddr>,
     started_at: Instant,
-    scheduler: RwLock<SchedulerPolicy>,
+    scheduler: RwLock<SchedulerHandle>,
     path_costs: RwLock<BTreeMap<PathId, PathCost>>,
     path_states: RwLock<BTreeMap<PathId, PathState>>,
     path_statuses: RwLock<BTreeMap<PathId, MultipathPathStatus>>,
@@ -575,7 +606,7 @@ impl MultipathSession {
         id: SessionId,
         local_addr: SocketAddr,
         conn: MultipathConnection,
-        scheduler: SchedulerPolicy,
+        scheduler: SchedulerHandle,
         initial_path_cost: PathCost,
         recovery: Option<MultipathRecoveryDriver>,
     ) -> Result<Self, HodionError> {
@@ -701,7 +732,15 @@ impl MultipathSession {
     /// Replaces the active [`SchedulerPolicy`] used for subsequent streams.
     pub fn set_scheduler(&self, policy: SchedulerPolicy) {
         if let Ok(mut guard) = self.inner.scheduler.write() {
-            *guard = policy;
+            *guard = SchedulerHandle::from_policy(policy);
+        }
+    }
+
+    /// Replaces the active scheduler with a custom [`MultipathScheduler`]
+    /// implementation (such as [`crate::AdaptiveHedgedScheduler`]).
+    pub fn set_custom_scheduler(&self, scheduler: Arc<dyn MultipathScheduler>) {
+        if let Ok(mut guard) = self.inner.scheduler.write() {
+            *guard = SchedulerHandle::from_arc(scheduler);
         }
     }
 
@@ -1091,11 +1130,10 @@ impl MultipathSession {
         if self.state().is_terminal() {
             return Err(HodionError::SessionClosed);
         }
-        let policy = self
-            .inner
-            .scheduler
-            .read()
-            .map_or_else(|_| SchedulerPolicy::default(), |g| *g);
+        let policy = self.inner.scheduler.read().map_or_else(
+            |_| SchedulerHandle::from_policy(SchedulerPolicy::default()),
+            |g| g.clone(),
+        );
         let snapshots = self.path_snapshots();
         let directive = policy.schedule(&snapshots, intent);
 
@@ -1152,24 +1190,52 @@ impl MultipathSession {
     /// [`HodionError::NoPermittedPathForIntent`], or [`HodionError::Transport`]
     /// if every replica fails.
     pub async fn send_redundant(&self, payload: &[u8]) -> Result<Vec<PathId>, HodionError> {
+        self.send_hxr1_for_intent(StreamIntent::Redundant, payload)
+            .await
+    }
+
+    /// Sends a framed `HXR1` payload using the active scheduler's directive for
+    /// `intent`, replicating across multiple paths only when the scheduler
+    /// emits [`PathDirective::Duplicate`] or [`PathDirective::Aggregate`].
+    ///
+    /// This pairs directly with [`crate::AdaptiveHedgedScheduler`] and
+    /// [`Self::recv_redundant`]: on calm links it transmits a single copy
+    /// (`0%` overhead), and on risky links it selectively hedges across a
+    /// backup path while deduplicating transparently on the receiver.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HodionError::SessionClosed`],
+    /// [`HodionError::NoPermittedPathForIntent`], or [`HodionError::Transport`]
+    /// if every replica fails.
+    pub async fn send_hedged(
+        &self,
+        intent: StreamIntent,
+        payload: &[u8],
+    ) -> Result<Vec<PathId>, HodionError> {
+        self.send_hxr1_for_intent(intent, payload).await
+    }
+
+    async fn send_hxr1_for_intent(
+        &self,
+        intent: StreamIntent,
+        payload: &[u8],
+    ) -> Result<Vec<PathId>, HodionError> {
         if self.state().is_terminal() {
             return Err(HodionError::SessionClosed);
         }
-        let policy = self
-            .inner
-            .scheduler
-            .read()
-            .map_or_else(|_| SchedulerPolicy::default(), |g| *g);
+        let policy = self.inner.scheduler.read().map_or_else(
+            |_| SchedulerHandle::from_policy(SchedulerPolicy::default()),
+            |g| g.clone(),
+        );
         let snapshots = self.path_snapshots();
-        let directive = policy.schedule(&snapshots, StreamIntent::Redundant);
+        let directive = policy.schedule(&snapshots, intent);
 
         let targets = match directive {
             PathDirective::Duplicate(ids) | PathDirective::Aggregate(ids) => ids,
             PathDirective::Pin(id) => vec![id],
             PathDirective::Defer => {
-                return Err(HodionError::NoPermittedPathForIntent(
-                    StreamIntent::Redundant,
-                ));
+                return Err(HodionError::NoPermittedPathForIntent(intent));
             }
         };
 
@@ -1212,7 +1278,7 @@ impl MultipathSession {
 
         if sent_on.is_empty() {
             return Err(last_err.map_or(
-                HodionError::NoPermittedPathForIntent(StreamIntent::Redundant),
+                HodionError::NoPermittedPathForIntent(intent),
                 HodionError::Transport,
             ));
         }
