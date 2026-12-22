@@ -1,11 +1,14 @@
 # HODION
 
+[![CI](https://github.com/Mohi1038/hodion/actions/workflows/ci.yml/badge.svg)](https://github.com/Mohi1038/hodion/actions/workflows/ci.yml)
+[![Security](https://github.com/Mohi1038/hodion/actions/workflows/security.yml/badge.svg)](https://github.com/Mohi1038/hodion/actions/workflows/security.yml)
+
 **HODION** is an embeddable, Rust-native, identity-addressed communication layer designed to separate logical device-to-device sessions from physical network paths.
 
 Modern devices routinely carry multiple IP-capable interfaces (Ethernet, Wi-Fi, 4G/5G cellular, USB tethering), yet most applications remain tied to a single OS default route and a transient IP/port 4-tuple. When links degrade or switch, applications absorb the failure. HODION aims to provide the missing **multi-interface control plane and intent-driven multipath session layer** above standardized encrypted transports (QUIC and Multipath QUIC).
 
 > **Project status:** `v0.1.0` — Developer Preview (Phases 0–6 complete; **not yet `Production-ready`**).
-> All 4 workspace crates carry validated configuration (`NodeConfig`), owner-only keypair persistence (`0o600` on Unix), runnable rustdoc examples, CI workflow, compatibility matrix, and security/contributing docs. Physical multi-NIC roaming hardware validation, executing [scripts/netns_lab.sh](scripts/netns_lab.sh) on Linux/CI, continuous `cargo-fuzz`, and an independent third-party cryptographic audit remain pre-`1.0` gates. See [ROADMAP.md](ROADMAP.md).
+> All 4 workspace crates pass cross-platform CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, Linux `netns-lab`, and MSRV Rust `1.89`), use `aws-lc-rs` with post-quantum hybrid key exchange (`X25519MLKEM768`), include `cargo-deny` + `cargo-audit` security checks, 6 nightly `cargo-fuzz` targets (32.18M local runs, 0 crashes), bounded `ReplayCache` defenses, hardened macOS Keychain `-i` stdin storage, and verified flat-RSS/FD soak testing (`soak_test`). **Only two non-code external gates remain before `1.0.0`:** (1) independent third-party cryptographic audit sign-off ([docs/AUDIT_SCOPE.md](docs/AUDIT_SCOPE.md)) and (2) simultaneous physical dual-NIC field validation. See [ROADMAP.md](ROADMAP.md).
 
 ---
 
@@ -68,7 +71,7 @@ HODION tracks every component with explicit maturity stages:
 | Control-plane microbenchmarks (`core_control_plane`) | `hodion-core/benches/` | Benchmarked | Zero-dep release harness; results in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 | Workload benchmark runner (`bench_suite`) | `hodion/examples/` | Benchmarked | `quinn` vs. `noq` on **simulated** loopback proxies |
 | Adversarial fuzz-style & stress hardening (`phase5_hardening`) | `hodion/tests/` | Tested | 10k-step FSM/hex fuzz, 5k scheduler fuzz, 100k dedup, handshake flood |
-| Linux `netns` + `tc netem` lab script | `scripts/netns_lab.sh` | Implemented | Dual-veth lab script (`bash -n` verified; requires Linux/root to run) |
+| Linux `netns` + `tc netem` lab suite | `scripts/run_netns_validation.sh` | Benchmarked | Dual-veth `tc netem` + `ip link down` verified on Linux `6.10` (`aarch64`) and CI `ubuntu-latest` (`x86_64` `Linux 7.0`) |
 | Validated `NodeConfig`, `HODION_*` env loader & `0o600` keypair persistence | `hodion` | Tested | `NodeBuilder::from_config`, `MultipathNodeBuilder::from_config`, zeroized buffers |
 | `MultipathNode` parity (`PeerLocator`, datagrams, migration, Tier 2 recovery) | `hodion` | Tested | `connect_peer`, `connect_peer_with_recovery`, `send_datagram`/`recv_datagram`, `migrate_session_to_*` |
 | Autonomous `PathManager` & `Session` health monitor (`Weak` task handles) | `hodion-core` / `hodion` | Tested | `plan_multipath_actions`, `connect_managed`, `enable_path_manager`, `enable_health_monitor`; real probe-failure `PATH_ABANDON` |
@@ -77,9 +80,13 @@ HODION tracks every component with explicit maturity stages:
 | RFC 5389 STUN codec, NAT mapping probe & signed UDP hole punching | `hodion-core` / `hodion` | Tested | IPv4/IPv6 `XOR-MAPPED-ADDRESS`, `spawn_local_stun_server`, `punch_udp_hole` + `udp_socket(...)` handover |
 | Authenticated opaque UDP relay (`RelayServer` / `RelayClient`) | `hodion-core` / `hodion` | Tested | Signed `HDR1` register, spoof-checked forward + rate cap, end-to-end TLS 1.3 preserved; tested with direct→relay multipath failover |
 | Live allow-list hot-reload (`DynamicAuthPolicy`) | `hodion-core` / `hodion-transport` / `hodion` | Tested | Grant/revoke peers on running `Node` / `MultipathNode` without restart |
-| Pluggable `KeyStore` (`FileKeyStore`, `MacosKeychainStore`) & `#[non_exhaustive]` errors | `hodion` / `hodion-net` / `hodion-transport` | Tested | Safe `/usr/bin/security` macOS Keychain backend + zeroized temp buffers |
+| Pluggable `KeyStore` (`FileKeyStore`, `MacosKeychainStore`) & `#[non_exhaustive]` errors | `hodion` / `hodion-net` / `hodion-transport` | Tested | `MacosKeychainStore::save` pipes secrets via `/usr/bin/security -i` stdin (never `argv`) with validation & zeroized buffers |
 | Versioned redundant framing (`HXR1` header) | `hodion-core` / `hodion` | Tested | 14-byte magic/version/flags/seq header + 5k adversarial fuzz test |
-| Developer guide, compatibility matrix, security/contributing/changelog & CI | `docs/`, `.github/` | Implemented | SemVer `0.1.x` developer preview; no external security audit yet |
+| Replay protection (`ReplayCache`) | `hodion-core` / `hodion` | Tested | Bounded fail-closed nonce cache wired into `RelayServer` & `LanPeerLocator` (mutation-tested) |
+| Post-quantum hybrid TLS (`aws-lc-rs`, `X25519MLKEM768`) | `hodion-transport` | Tested | Migrated off `ring`; verified on macOS and Linux 6.10 `netns` |
+| Supply-chain CI (`cargo-deny` + `cargo-audit`) & `cargo-fuzz` | `deny.toml`, `.github/`, `fuzz/` | Tested | 6 `libFuzzer` targets (32.18M local runs, 0 crashes) + nightly fuzz & security workflows |
+| Soak & resource-leak harness (`soak_test`) | `hodion/examples/` | Benchmarked | 30 s `mode=all` soak (3,591 streams): flat RSS (`11.0–11.3 MiB`) and FDs (`final=12`) |
+| Developer guide, compatibility matrix, security/contributing/changelog & CI | `docs/`, `.github/` | Implemented | 5/5 CI matrix green; external audit & physical dual-NIC field test pending |
 
 ---
 
@@ -127,6 +134,7 @@ cargo run -p hodion --example lan_discovery_and_nat
 cargo run -p hodion --example relay_and_live_auth
 cargo bench -p hodion-core --bench core_control_plane
 cargo run --release -p hodion --example bench_suite
+cargo run --release -p hodion --example soak_test -- --mode all --secs 30
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 

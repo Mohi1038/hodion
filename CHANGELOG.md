@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+Hardening, supply-chain security, post-quantum TLS migration, Linux `netns` + Windows CI validation, and soak leak verification following the `0.1.0` developer preview. Only two non-code external gates remain before `1.0.0`: independent third-party cryptographic audit sign-off and simultaneous physical dual-NIC field validation.
+
+### Added
+- **Autonomous `PathManager` & `MultipathNode` parity:** `plan_multipath_actions`, `connect_managed`, `enable_path_manager`, `enable_health_monitor`, `PeerLocator`, datagrams, socket/interface migration, and Tier 2 outage recovery on `MultipathNode`.
+- **Discovery, NAT Traversal & Encrypted Relay:** macOS native NIC/metered/constrained classification (`networksetup` / `ifconfig`, Bluetooth PAN/tether classified metered), Ed25519-signed LAN multicast discovery (`LanBeacon`, `LanPeerLocator`), RFC 5389 STUN codec + signed UDP hole punching, and authenticated opaque `HDR1` UDP relay (`RelayServer` / `RelayClient`).
+- **Live Auth, Keystore & Framing:** `DynamicAuthPolicy` hot-reload, pluggable `KeyStore` (`FileKeyStore`, `MacosKeychainStore`), `#[non_exhaustive]` errors, and 14-byte versioned `HXR1` redundant framing.
+- **Replay Protection (`ReplayCache`):** Bounded fail-closed `ReplayCache` / `ReplayVerdict` in `hodion-core` (re-exported by `hodion`), wired into both `RelayServer` (`replay_cache_entries`, `replay_rejected` counter) and `LanPeerLocator` (`replay_cache_entries`), with end-to-end mutation-tested coverage in `crates/hodion/tests/v05_production_hardening.rs`.
+- **Continuous Fuzzing (`fuzz/`):** Six `libFuzzer` targets (`peer_id_hex`, `lan_beacon`, `stun_codec`, `punch_probe`, `relay_frame`, `redundant_frame`) scheduled nightly in `.github/workflows/fuzz.yml`; 32.18M native macOS executions with 0 crashes.
+- **Soak Harness (`crates/hodion/examples/soak_test.rs`):** Sustained RSS and open-FD leak verification across `single`, `multipath`, `relay`, `reused`, and `all` modes.
+- **Supply-Chain & Cross-Platform CI:** Added `deny.toml` (`cargo-deny` v2 schema), `.github/workflows/security.yml` (`cargo-deny` + `cargo-audit`), `windows-latest` CI matrix, and automated Linux `netns` + `tc netem` CI job (`scripts/run_netns_validation.sh`, `netns_lab_runner.rs`).
+- **Audit Preparation & Packaging:** Added `docs/AUDIT_SCOPE.md`, CI/Security badges, and `repository` package metadata across workspace `Cargo.toml` manifests.
+
+### Changed
+- **Post-Quantum TLS Migration:** Migrated `rustls 0.23`, `quinn 0.11`, and `noq 1.7` off deprecated `ring` to **`aws-lc-rs v1.20.0`** with `prefer-post-quantum` (`X25519MLKEM768` preferred), re-verified on macOS and Linux 6.10 `netns`.
+- **Windows Socket Binding:** `bind_udp_to_interface` returns `NetError::UnsupportedPlatform("windows")` under `#![forbid(unsafe_code)]` (no safe `IP_UNICAST_IF` wrapper in `socket2 0.6`).
+
+### Security & Fixed
+- **Idle Relay Tunnel Eviction (`RelayClient`):** Fixed a real FD/task exhaustion bug caught by `soak_test` at 64 peers by adding `tunnel_idle_ttl` (default `120s`), per-tunnel `last_active_ms` tracking, automatic idle pruning on refresh/limit hits, and public `remove_tunnel` / `active_tunnels` methods (`crates/hodion/src/relay.rs`).
+- **macOS Keychain Secret Handling:** Hardened `MacosKeychainStore::save` (`crates/hodion/src/keystore.rs`) to pass secrets via `/usr/bin/security -i` stdin instead of CLI `-w` argv, with strict command quoting/validation and buffer zeroization.
+- **Packaging & Lints:** Removed redundant `homepage` keys flagged by Cargo 1.100 and eliminated non-macOS `unused_mut` warnings in `hodion-net`.
+
+---
+
 ## [0.1.0] - 2026-12-21
 
 Developer preview release completing Phases 0–6 of the initial HODION roadmap. **Not yet Production-ready** (physical multi-NIC roaming hardware validation, Linux `netns` CI runs, continuous `cargo-fuzz`, and an independent third-party cryptographic audit remain pre-`1.0` gates).

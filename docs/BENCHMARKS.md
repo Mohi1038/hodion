@@ -191,7 +191,42 @@ After migrating `rustls`, `quinn`, and `noq` off deprecated `ring` to `aws-lc-rs
 
 ---
 
-## 7. Honest Engineering Takeaways & Known Limitations
+## 7. Soak & Resource-Leak Verification (`soak_test`)
+
+> **Environment label:** Release build on macOS `aarch64` (Apple M4), loopback sockets (`lo0`) and **simulated** `hodion::sim::ImpairmentProxy`, using `crates/hodion/examples/soak_test.rs` (`--offline`).
+
+### 7.1 Combined 30 s Churn Soak (`--mode all --secs 30`)
+
+Runs continuous `Node`, `MultipathNode`, and `RelayServer`/`RelayClient` churn cycles (with a replayed `Register` probe each relay cycle to confirm live rejection) and samples process RSS (`ps -o rss=`) and open FDs (`/dev/fd`):
+
+| Checkpoint | `single` | `mp` | `relay` | `streams` | `rss_kib` | `open_fds` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 0 | 0 | 0 | 0 | `2,672` | `8` |
+| `t = 5.0 s` | 142 | 142 | 28 | 596 | `11,056` | `32` |
+| `t = 10.0 s` | 284 | 284 | 56 | 1,192 | `11,152` | `33` |
+| `t = 15.0 s` | 427 | 427 | 85 | 1,793 | `11,168` | `33` |
+| `t = 20.0 s` | 572 | 572 | 114 | 2,402 | `11,280` | `33` |
+| `t = 25.1 s` | 715 | 715 | 143 | 3,003 | `11,216` | `33` |
+| `t = 30.0 s` | 855 | 855 | 171 | 3,591 | `11,248` | `33` |
+| **Post-teardown (1.5 s)** | **855** | **855** | **171** | **3,591** | **`11,248`** | **`12`** |
+
+Summary: `errors=0`, `relay_stats: forwarded=3794 dropped=171 replay_rejected=171`, `peak rss_kib=11,280`, `peak open_fds=33`, `final open_fds=12` (`+4` vs. baseline `8`, within the `<= baseline + 6` check).
+
+### 7.2 Isolated 10 s Component Profiles
+
+| Mode | Workload (10 s) | `rss_kib` (baseline → `t=2 s` → `t=10 s` → final) | `open_fds` (baseline → peak → final) |
+| :--- | :--- | :--- | :--- |
+| `reused` | `316` single + `316` mp (`1,264` streams, reused endpoints) | `2,608` → `9,936` → `10,096` → `10,112` (flat) | `8` → `17` → `12` |
+| `single` | `18,096` new `Node` / `quinn::Endpoint`s & streams | `2,592` → `29,744` → `29,808` → `29,824` (flat) | `8` → `161` → `12` |
+| `multipath` | `330` new `MultipathNode` / `noq::Endpoint`s (`990` streams) | `2,624` → `9,280` → `9,408` → `9,424` (flat) | `8` → `20` → `12` |
+
+### 7.3 Real Defect Caught by `soak_test`
+
+Before commit `9f0c8b7`, running `soak_test` exhausted `RelayClient`'s `max_tunnels: 64` cap (`NoReachableEndpoints`) because loopback relay tunnel sockets/tasks were never evicted when peers went idle. Adding `tunnel_idle_ttl` (default `120 s`), per-tunnel `last_active_ms` tracking, idle pruning on refresh ticks and cap hits, and `remove_tunnel` / `active_tunnels` fixed the leak. In addition, an initial `mode=all` run climbed linearly (`14,928 → 36,256 KiB`) because the harness aborted the loopback tunnel before `CONNECTION_CLOSE` reached `relay_node`; adding a `15 ms` close flush and `max_idle_timeout: 5 s` on the test server flattened steady-state RSS to `11,056 → 11,248 KiB`.
+
+---
+
+## 8. Honest Engineering Takeaways & Known Limitations
 
 1. **Control-plane overhead is negligible:** Path health evaluation (`5.3 ns`), registry updates (`15.4 ns`), deduplication (`48.7 ns`), and 2–16 path scheduling (`25.8–374.4 ns`) are orders of magnitude below network RTTs.
 2. **Single-path raw loopback throughput favors `quinn`:** Over a single clean loopback path, `noq` multipath framing delivered **178.7 MiB/s vs. 189.6 MiB/s** (~5.7% lower). Multipath should **not** be enabled unconditionally for single-interface loopback/LAN workloads that don't need it.

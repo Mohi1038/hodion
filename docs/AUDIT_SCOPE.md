@@ -39,7 +39,7 @@ HODION implements **zero** custom cryptographic primitives.
    - Enforces registration TTL expiry and per-peer forwarding rate limits.
 5. **Key Storage & Zeroization:**
    - `crates/hodion/src/config.rs` (`save_keypair_file` / `load_keypair_file`): owner-only `0o600` permissions on Unix, `sync_all()`, and `zeroize()` on temporary seed and hex buffers.
-   - `crates/hodion/src/keystore.rs` (`FileKeyStore` / `MacosKeychainStore`): macOS Keychain invoked via `/usr/bin/security` with zero `unsafe` code; secret buffers zeroized after decode/save.
+   - `crates/hodion/src/keystore.rs` (`FileKeyStore` / `MacosKeychainStore`): macOS Keychain invoked via `/usr/bin/security -i` stdin (secrets are **not** passed in process `argv`), with strict input validation/quoting, zero `unsafe` code, and buffer zeroization after decode/save.
 6. **Memory Safety:**
    - `#![forbid(unsafe_code)]` in all 4 workspace crates (`hodion-core`, `hodion-net`, `hodion-transport`, `hodion`).
    - `unwrap_used = "deny"` workspace-wide.
@@ -66,6 +66,6 @@ Every untrusted parser in `hodion-core` has a dedicated `libFuzzer` harness unde
 1. **RFC 7250 Raw Public Key verification (`crates/hodion-transport/src/quic/tls.rs`):** Confirm `HodionServerVerifier` / `HodionClientVerifier` cannot accept malformed SPKI encodings, wrong signature schemes, or bypass `DynamicAuthPolicy`.
 2. **Pre-RFC `noq 1.7` (`draft-ietf-quic-multipath`) interaction:** Confirm multipath path validation, `PATH_ABANDON`, and `open_path` cannot leak traffic or permit spoofing across interfaces.
 3. **Relay DoS & amplification resistance (`crates/hodion/src/relay.rs`):** Verify rate limits, TTL eviction, table bounds, and signed registration replay behavior under adversarial UDP floods.
-4. **LAN discovery & NAT hole-punching replay surface:** Evaluate whether cached nonces should be added on top of timestamp windows for `LanBeacon` and `RelayFrame::Register` in high-adversary LANs.
-5. **Keystore secret exposure on macOS:** Review passing hex-encoded seed material as a CLI argument (`-w`) to `/usr/bin/security` (visible momentarily in process argument listings on multi-user systems) and prioritize a safe stdin/Keychain API alternative if multi-user hosts are in scope.
+4. **LAN discovery & NAT hole-punching replay surface:** **Implemented & mutation-tested** — bounded fail-closed `ReplayCache` (`crates/hodion-core/src/replay.rs`) is wired into both `RelayServer` (`replay_cache_entries: 65_536`, `replay_rejected` metric) and `LanPeerLocator` (`replay_cache_entries: 16_384`), verified by `crates/hodion/tests/v05_production_hardening.rs`. Auditors should review eviction behavior and capacity sizing under spoofed-flood scenarios.
+5. **Keystore secret exposure on macOS:** **Hardened** — `MacosKeychainStore::save` (`crates/hodion/src/keystore.rs`) now pipes secrets through `/usr/bin/security -i` stdin with `format_keychain_add_command` validation/quoting and buffer zeroization rather than passing `-w <secret>` in process `argv`. Auditors should review the command-quoting logic and error paths.
 6. **Out-of-scope / known limitations:** Endpoint compromise, global PKI/revocation networks, traffic analysis / packet timing correlation, and side-channel guarantees beyond upstream `ed25519-dalek` / `aws-lc-rs`.

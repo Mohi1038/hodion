@@ -40,8 +40,8 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 | Platform | Interface Discovery (`if-addrs`) | Per-NIC UDP Binding (`socket2`) | Runtime & Tests Status |
 | :--- | :--- | :--- | :--- |
 | **macOS (`aarch64`)** | Enriched via `networksetup -listallhardwareports` & `ifconfig -a` (real `Wifi`/`Ethernet`/`Usb`/`Cellular`, `expensive`/`constrained` → `Metered`, `Bluetooth PAN`/tether classified metered, `status: active`/`inactive`). *Note:* macOS 27.3 lacks built-in Samsung RNDIS USB tethering (`0x04e8:0x6864`) and omits Bluetooth PAN from *Add Service*. | `IP_BOUND_IF` | **Verified** (all unit, integration, hardening tests, examples, loopback benchmarks, real WAN STUN egress, and live single-NIC Wi-Fi roaming handoff on macOS 27.3 / Apple M4). |
-| **Linux (`x86_64` / `aarch64`)** | Supported (`eth*`/`enp*`/`wlan*`/`wwan*`/`usb*`/`lo*`) | `SO_BINDTODEVICE` | **`aarch64` Verified** (full workspace tests warning-free, `SO_BINDTODEVICE` on dual `veth`, `tc netem` profiles, and `ip link down` failover inside Docker Desktop `Linux 6.10.14-linuxkit aarch64`). `x86_64` CI configured in `.github/workflows/ci.yml`. |
-| **Windows** | Supported (`if-addrs` baseline) | Returns `NetError::UnsupportedPlatform("windows")` (no safe `IP_UNICAST_IF` wrapper in `socket2 0.6` under `#![forbid(unsafe_code)]`) | **`x86_64-pc-windows-gnu` cross-check verified** (`hodion-core` + `hodion-net`); `windows-latest` added to `.github/workflows/ci.yml` (runtime execution pending Windows runner/hardware). |
+| **Linux (`x86_64` / `aarch64`)** | Supported (`eth*`/`enp*`/`wlan*`/`wwan*`/`usb*`/`lo*`) | `SO_BINDTODEVICE` | **Verified (`aarch64` local + `x86_64` CI)** — full workspace tests warning-free, `SO_BINDTODEVICE` on dual `veth`, `tc netem` profiles, and `ip link down` failover verified inside both local Docker Desktop `Linux 6.10.14-linuxkit aarch64` and GitHub Actions `ubuntu-latest` (`x86_64` `Linux 7.0`). |
+| **Windows** | Supported (`if-addrs` baseline) | Returns `NetError::UnsupportedPlatform("windows")` (no safe `IP_UNICAST_IF` wrapper in `socket2 0.6` under `#![forbid(unsafe_code)]`) | **Verified in GitHub Actions CI (`windows-latest`)** — full `fmt`, `check`, `clippy -D warnings`, workspace + doc tests, and `rustdoc -D warnings` green (`bind_udp_to_interface` returns `UnsupportedPlatform("windows")` under `#![forbid(unsafe_code)]`). |
 
 ---
 
@@ -51,9 +51,10 @@ HODION distinguishes explicitly between **verified runtime platforms** and **API
 | :--- | :--- | :--- |
 | Loopback `lo0` live QUIC migration | **Tested & Benchmarked** | `phase3_migration.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
 | Simulated delay / jitter / loss / blackhole (`hodion::sim`) | **Tested & Benchmarked** | `phase2_network.rs`–`phase5_hardening.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
-| Linux `ip netns` + dual `veth` + `tc netem` + `ip link down` | **Tested & Benchmarked (`Linux 6.10.14-linuxkit aarch64`)** | [scripts/run_netns_validation.sh](../scripts/run_netns_validation.sh), [BENCHMARKS.md](BENCHMARKS.md) |
+| Linux `ip netns` + dual `veth` + `tc netem` + `ip link down` | **Tested & Benchmarked (`Linux 6.10.14-linuxkit aarch64` + CI `ubuntu-latest` `x86_64` `Linux 7.0`)** | [scripts/run_netns_validation.sh](../scripts/run_netns_validation.sh), [BENCHMARKS.md](BENCHMARKS.md) |
 | Physical single-NIC Wi-Fi roaming (`en0`: Android hotspot ↔ Home Wi-Fi) | **Tested on real hardware (`0.55 s` IP / `0.80 s` STUN)** | `examples/physical_dual_nic.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
 | `aws-lc-rs` + `X25519MLKEM768` PQ hybrid key exchange | **Tested on macOS & Linux 6.10 `netns`** | `crates/hodion-transport/src/quic/tls.rs`, [AUDIT_SCOPE.md](AUDIT_SCOPE.md) |
 | Continuous `cargo-fuzz` (`libFuzzer`, 6 untrusted parsers) | **Verified locally (32.18M runs, 0 crashes) + nightly CI** | `fuzz/`, `.github/workflows/fuzz.yml`, [BENCHMARKS.md](BENCHMARKS.md) |
+| Soak & resource-leak verification (`soak_test`, RSS + open FDs) | **Verified locally (30 s `mode=all`, 3,591 streams, flat RSS/FDs)** | `examples/soak_test.rs`, [BENCHMARKS.md](BENCHMARKS.md) |
 | Physical simultaneous dual-NIC roaming (Wi-Fi ↔ Ethernet / iPhone USB / 5G) | **Cross-device harness ready (`--listen-dual` / `--connect-dual`); awaits 2nd macOS-supported NIC or 2nd host** | `examples/physical_dual_nic.rs`, [ROADMAP.md](../ROADMAP.md) |
 | Independent third-party cryptographic audit | **Scope prepared ([AUDIT_SCOPE.md](AUDIT_SCOPE.md)); external audit pending** | [SECURITY.md](../SECURITY.md) |
