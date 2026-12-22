@@ -7,8 +7,9 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hodion::{
-    Keypair, LanBeacon, LanDiscoveryConfig, LanPeerLocator, PeerLocator, RelayFrame, RelayServer,
-    RelayServerConfig, decode_relay_frame, encode_relay_forward, encode_relay_register,
+    Keypair, LanBeacon, LanDiscoveryConfig, LanPeerLocator, PeerLocator, RelayClient,
+    RelayClientConfig, RelayFrame, RelayServer, RelayServerConfig, decode_relay_frame,
+    encode_relay_forward, encode_relay_register,
 };
 use tokio::net::UdpSocket;
 
@@ -207,5 +208,66 @@ async fn lan_locator_ignores_replayed_beacon_from_attacker_address() {
             .await
             .is_ok(),
         "LAN replay test timed out"
+    );
+}
+
+#[tokio::test]
+async fn relay_client_evicts_idle_tunnels_and_supports_remove_tunnel() {
+    let run = async {
+        let server = ok_or_panic(
+            RelayServer::start(loopback(), RelayServerConfig::default()).await,
+            "relay start",
+        );
+        let relay_addr = server.local_addr();
+        let kp = ok_or_panic(Keypair::generate(), "client keygen");
+        let cfg = RelayClientConfig {
+            refresh_interval: Duration::from_millis(120),
+            register_timeout: Duration::from_secs(2),
+            max_tunnels: 2,
+            tunnel_idle_ttl: Duration::from_millis(250),
+        };
+        let client = ok_or_panic(
+            RelayClient::connect(
+                kp,
+                SocketAddr::from(([127, 0, 0, 1], 49_001)),
+                relay_addr,
+                cfg,
+            )
+            .await,
+            "relay client connect",
+        );
+
+        let p1 = ok_or_panic(Keypair::generate(), "p1").peer_id();
+        let p2 = ok_or_panic(Keypair::generate(), "p2").peer_id();
+        let p3 = ok_or_panic(Keypair::generate(), "p3").peer_id();
+        let p4 = ok_or_panic(Keypair::generate(), "p4").peer_id();
+
+        let _ = ok_or_panic(client.tunnel_addr_for(p1).await, "p1 tunnel");
+        let _ = ok_or_panic(client.tunnel_addr_for(p2).await, "p2 tunnel");
+        assert_eq!(client.active_tunnels(), 2);
+        // At capacity with two live tunnels, a 3rd peer is rejected.
+        assert!(client.tunnel_addr_for(p3).await.is_err());
+
+        // Explicit removal frees a slot immediately.
+        assert!(client.remove_tunnel(p1));
+        assert!(!client.remove_tunnel(p1));
+        assert_eq!(client.active_tunnels(), 1);
+        let _ = ok_or_panic(client.tunnel_addr_for(p3).await, "p3 tunnel");
+        assert_eq!(client.active_tunnels(), 2);
+
+        // Idle TTL expiry reaps both tunnels on refresh ticks.
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        assert_eq!(client.active_tunnels(), 0);
+        let _ = ok_or_panic(client.tunnel_addr_for(p4).await, "p4 tunnel");
+        assert_eq!(client.active_tunnels(), 1);
+
+        client.stop();
+        server.stop();
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .is_ok(),
+        "relay client idle eviction test timed out"
     );
 }

@@ -289,6 +289,9 @@ pub struct RelayClientConfig {
     pub register_timeout: Duration,
     /// Maximum concurrent per-peer loopback tunnel sockets.
     pub max_tunnels: usize,
+    /// Duration after which an idle per-peer loopback tunnel socket and its
+    /// forwarding task are closed and reclaimed.
+    pub tunnel_idle_ttl: Duration,
 }
 
 impl Default for RelayClientConfig {
@@ -297,6 +300,7 @@ impl Default for RelayClientConfig {
             refresh_interval: Duration::from_secs(15),
             register_timeout: Duration::from_secs(2),
             max_tunnels: 64,
+            tunnel_idle_ttl: Duration::from_secs(120),
         }
     }
 }
@@ -305,6 +309,7 @@ impl Default for RelayClientConfig {
 struct TunnelEntry {
     local_addr: SocketAddr,
     socket: Arc<UdpSocket>,
+    last_active_ms: Arc<AtomicU64>,
     abort: AbortHandle,
 }
 
@@ -315,6 +320,8 @@ struct RelayClientInner {
     relay_addr: SocketAddr,
     relay_socket: Arc<UdpSocket>,
     max_tunnels: usize,
+    tunnel_idle_ttl: Duration,
+    started_at: Instant,
     tunnels: RwLock<BTreeMap<PeerId, TunnelEntry>>,
     task_abort: Mutex<Option<AbortHandle>>,
 }
@@ -381,6 +388,8 @@ impl RelayClient {
             relay_addr,
             relay_socket,
             max_tunnels: config.max_tunnels.max(1),
+            tunnel_idle_ttl: config.tunnel_idle_ttl,
+            started_at: Instant::now(),
             tunnels: RwLock::new(BTreeMap::new()),
             task_abort: Mutex::new(None),
         });
@@ -411,6 +420,24 @@ impl RelayClient {
     /// [`HodionError::NoReachableEndpoints`] if `max_tunnels` is exhausted.
     pub async fn tunnel_addr_for(&self, remote_peer: PeerId) -> Result<SocketAddr, HodionError> {
         get_or_create_tunnel(&self.inner, remote_peer).await
+    }
+
+    /// Removes and aborts the loopback tunnel for `remote_peer` immediately,
+    /// returning `true` if one existed.
+    #[must_use]
+    pub fn remove_tunnel(&self, remote_peer: PeerId) -> bool {
+        self.inner.tunnels.write().is_ok_and(|mut guard| {
+            guard.remove(&remote_peer).is_some_and(|entry| {
+                entry.abort.abort();
+                true
+            })
+        })
+    }
+
+    /// Returns the number of currently open per-peer loopback tunnels.
+    #[must_use]
+    pub fn active_tunnels(&self) -> usize {
+        self.inner.tunnels.read().map_or(0, |guard| guard.len())
     }
 
     /// Returns the address of the upstream [`RelayServer`].
@@ -471,6 +498,31 @@ async fn register_with_relay(
     Err(HodionError::NatTimeout("relay registration"))
 }
 
+fn elapsed_ms(started_at: Instant) -> u64 {
+    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn duration_ms(dur: Duration) -> u64 {
+    u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn prune_idle_tunnels_locked(
+    tunnels: &mut BTreeMap<PeerId, TunnelEntry>,
+    now_ms: u64,
+    ttl_ms: u64,
+) {
+    tunnels.retain(|peer, entry| {
+        let last_ms = entry.last_active_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last_ms) >= ttl_ms {
+            entry.abort.abort();
+            tracing::debug!(peer_id = %peer.short_hex(), "evicted idle relay tunnel");
+            false
+        } else {
+            true
+        }
+    });
+}
+
 async fn run_relay_client_loop(
     weak: Weak<RelayClientInner>,
     identity: Keypair,
@@ -490,6 +542,13 @@ async fn run_relay_client_loop(
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
+                if let Ok(mut guard) = inner.tunnels.write() {
+                    prune_idle_tunnels_locked(
+                        &mut guard,
+                        elapsed_ms(inner.started_at),
+                        duration_ms(inner.tunnel_idle_ttl),
+                    );
+                }
                 if let Ok((packet, _)) = encode_relay_register(&identity, unix_now_secs()) {
                     let _ = inner.relay_socket.send_to(&packet, inner.relay_addr).await;
                 }
@@ -520,9 +579,11 @@ async fn get_or_create_tunnel(
     inner: &Arc<RelayClientInner>,
     remote_peer: PeerId,
 ) -> Result<SocketAddr, HodionError> {
+    let now_ms = elapsed_ms(inner.started_at);
     if let Ok(guard) = inner.tunnels.read()
         && let Some(entry) = guard.get(&remote_peer)
     {
+        entry.last_active_ms.store(now_ms, Ordering::Relaxed);
         return Ok(entry.local_addr);
     }
     let _ = ensure_tunnel_socket(inner, remote_peer).await?;
@@ -538,10 +599,20 @@ async fn ensure_tunnel_socket(
     inner: &Arc<RelayClientInner>,
     remote_peer: PeerId,
 ) -> Result<Arc<UdpSocket>, HodionError> {
+    let now_ms = elapsed_ms(inner.started_at);
     if let Ok(guard) = inner.tunnels.read()
         && let Some(entry) = guard.get(&remote_peer)
     {
+        entry.last_active_ms.store(now_ms, Ordering::Relaxed);
         return Ok(Arc::clone(&entry.socket));
+    }
+
+    // Reclaim idle tunnels before allocating a new loopback UDP socket when near capacity.
+    if let Ok(mut guard) = inner.tunnels.write() {
+        prune_idle_tunnels_locked(&mut guard, now_ms, duration_ms(inner.tunnel_idle_ttl));
+        if guard.len() >= inner.max_tunnels {
+            return Err(HodionError::NoReachableEndpoints(remote_peer));
+        }
     }
 
     let loopback_bind = if inner.local_quic_addr.is_ipv4() {
@@ -560,13 +631,19 @@ async fn ensure_tunnel_socket(
         .tunnels
         .write()
         .map_err(|_| HodionError::NoReachableEndpoints(remote_peer))?;
+    let insert_ms = elapsed_ms(inner.started_at);
+    prune_idle_tunnels_locked(&mut guard, insert_ms, duration_ms(inner.tunnel_idle_ttl));
     if let Some(existing) = guard.get(&remote_peer) {
+        existing.last_active_ms.store(insert_ms, Ordering::Relaxed);
         return Ok(Arc::clone(&existing.socket));
     }
     if guard.len() >= inner.max_tunnels {
         return Err(HodionError::NoReachableEndpoints(remote_peer));
     }
 
+    let last_active_ms = Arc::new(AtomicU64::new(insert_ms));
+    let task_active = Arc::clone(&last_active_ms);
+    let started_at = inner.started_at;
     let task_sock = Arc::clone(&sock);
     let relay_socket = Arc::clone(&inner.relay_socket);
     let relay_addr = inner.relay_addr;
@@ -578,6 +655,7 @@ async fn ensure_tunnel_socket(
             if src != local_quic_addr {
                 continue;
             }
+            task_active.store(elapsed_ms(started_at), Ordering::Relaxed);
             if let Ok(frame) = encode_relay_forward(remote_peer, local_peer, &buf[..len]) {
                 let _ = relay_socket.send_to(&frame, relay_addr).await;
             }
@@ -589,6 +667,7 @@ async fn ensure_tunnel_socket(
         TunnelEntry {
             local_addr,
             socket: Arc::clone(&sock),
+            last_active_ms,
             abort: task.abort_handle(),
         },
     );
