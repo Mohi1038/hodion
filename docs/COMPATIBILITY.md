@@ -22,7 +22,7 @@ This document tracks toolchain, protocol, API versioning, and platform support g
 | Layer | Specification / Crate | Status |
 | :--- | :--- | :--- |
 | **ALPN** | `hodion/0.1` | Negotiated identically across `quinn` and `noq` endpoints. |
-| **Peer Identity** | Ed25519 (32-byte public key) via `ed25519-dalek 2` | Strict signature verification (`verify_strict`), zeroized secret scalar on drop. |
+| **Peer Identity** | Ed25519 (32-byte public key) via `ed25519-dalek 3` (`curve25519-dalek >= 5.1.0`) | Strict signature verification (`verify_strict`), zeroized secret scalar on drop; resolves `RUSTSEC-2026-0620`. |
 | **Authentication** | TLS 1.3 RFC 7250 Raw Public Keys | Uses 12-byte RFC 8410 Ed25519 SPKI DER prefix; mandatory mutual auth; synthetic SNI `"hodion.invalid"`. |
 | **0-RTT** | **Disabled** | Disabled by default to prevent replay attacks on non-idempotent application data. |
 | **TLS Crypto Provider** | `rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum`) | **`aws-lc-rs v1.20.0`** with post-quantum hybrid key exchange (**`X25519MLKEM768`**) preferred, isolated in `crates/hodion-transport/src/quic/tls.rs`. Verified on macOS and Linux 6.10 `netns`. |

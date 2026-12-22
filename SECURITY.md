@@ -35,7 +35,7 @@ You should expect an acknowledgement within 7 days and a coordinated fix/disclos
 
 HODION does not implement cryptographic primitives from scratch. Security builds on:
 
-- **`ed25519-dalek 2`** — Ed25519 peer identities (`PeerId`) with strict signature verification (`verify_strict`) and `zeroize` on drop.
+- **`ed25519-dalek 3` (`curve25519-dalek >= 5.1.0`)** — Ed25519 peer identities (`PeerId`) with strict signature verification (`verify_strict`) and `zeroize` on drop (resolves `RUSTSEC-2026-0620`).
 - **`rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum`)** — TLS 1.3 mutual authentication via RFC 7250 Raw Public Keys (RFC 8410 Ed25519 SPKI DER), **post-quantum hybrid key exchange (`X25519MLKEM768`) preferred**, and **0-RTT disabled**.
 - **`quinn 0.11` & `noq 1.7`** — Standardized QUIC AEAD packet protection, replay protection, `PATH_CHALLENGE` / `PATH_RESPONSE` validation, and anti-amplification limits.
 - **`getrandom 0.3`** — OS CSPRNG for key generation and opaque `SessionId`s.

@@ -12,7 +12,7 @@ HODION implements **zero** custom cryptographic primitives.
 
 | Component | Crate / Version | Algorithm / Standard | Key / Parameter Details |
 | :--- | :--- | :--- | :--- |
-| Peer identity & signatures | `ed25519-dalek 2` (`std`, `fast`, `zeroize`) | Ed25519 (RFC 8032) | 32-byte seed & public key (`PeerId`); strict verification (`verify_strict`) |
+| Peer identity & signatures | `ed25519-dalek 3` (`fast`, `zeroize`; `curve25519-dalek >= 5.1.0`) | Ed25519 (RFC 8032) | 32-byte seed & public key (`PeerId`); strict verification (`verify_strict`); resolves `RUSTSEC-2026-0620` |
 | TLS 1.3 & QUIC crypto provider | `rustls 0.23` (`aws-lc-rs`, `prefer-post-quantum`, `std`) | TLS 1.3 + `aws-lc-rs` | **Post-quantum hybrid KX `X25519MLKEM768` preferred**; TLS 1.2 rejected |
 | Mutual peer authentication | RFC 7250 Raw Public Keys | RFC 8410 Ed25519 SPKI DER | 12-byte fixed prefix + 32-byte raw key; no X.509/CA chain; SNI `"hodion.invalid"` |
 | Single-path transport | `quinn 0.11` (`rustls-aws-lc-rs`) | QUIC v1 (RFC 9000 / 9001) | 0-RTT disabled (`max_early_data_size = 0`, `enable_early_data = false`) |

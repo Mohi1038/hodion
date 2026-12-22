@@ -22,6 +22,7 @@ Hardening, supply-chain security, post-quantum TLS migration, Linux `netns` + Wi
 
 ### Changed
 - **Post-Quantum TLS Migration:** Migrated `rustls 0.23`, `quinn 0.11`, and `noq 1.7` off deprecated `ring` to **`aws-lc-rs v1.20.0`** with `prefer-post-quantum` (`X25519MLKEM768` preferred), re-verified on macOS and Linux 6.10 `netns`.
+- **`ed25519-dalek 3.0` Upgrade:** Upgraded `ed25519-dalek` from `2.2.0` to `3.0.0` (removed `std` feature; pulls `curve25519-dalek 5.1.0`, resolving `RUSTSEC-2026-0620`) in both `Cargo.lock` and `fuzz/Cargo.lock` with zero source code changes.
 - **Windows Socket Binding:** `bind_udp_to_interface` returns `NetError::UnsupportedPlatform("windows")` under `#![forbid(unsafe_code)]` (no safe `IP_UNICAST_IF` wrapper in `socket2 0.6`).
 
 ### Security & Fixed
