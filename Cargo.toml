@@ -32,7 +32,7 @@ todo = "warn"
 
 [workspace.dependencies]
 bytes = "1"
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
 getrandom = "0.3"
 if-addrs = "0.16"
 noq = { version = "1.7", default-features = false, features = ["runtime-tokio", "rustls", "aws-lc-rs", "tracing-log"] }
