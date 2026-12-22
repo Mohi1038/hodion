@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Public facade crate for the HODION multi-path device-to-device communication layer."

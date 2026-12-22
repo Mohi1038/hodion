@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Transport capability contracts and QUIC/Multipath QUIC adapters for HODION."
