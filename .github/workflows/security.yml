@@ -28,6 +28,9 @@ jobs:
   cargo-audit:
     name: cargo-audit (RustSec advisories)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
