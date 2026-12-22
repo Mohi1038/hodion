@@ -14,6 +14,8 @@ edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
+repository = "https://github.com/Mohi1038/hodion"
+homepage = "https://github.com/Mohi1038/hodion"
 keywords = ["networking", "quic", "multipath", "p2p", "transport"]
 categories = ["network-programming", "asynchronous"]
 
