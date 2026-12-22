@@ -37,7 +37,11 @@ pub enum ReplayVerdict {
     CacheFull,
 }
 
-/// Bounded `(PeerId, nonce)` replay detector. See the [module docs](self).
+/// Bounded, fail-closed `(PeerId, nonce)` replay detector with monotonic expiry.
+///
+/// Retains accepted pairs for `retention_secs` after insertion up to
+/// `max_entries`, returning [`ReplayVerdict::CacheFull`] when saturated so an
+/// attacker cannot evict live victim entries.
 #[derive(Debug, Clone)]
 pub struct ReplayCache {
     retention_secs: u64,
