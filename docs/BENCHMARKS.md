@@ -226,7 +226,20 @@ Before commit `9f0c8b7`, running `soak_test` exhausted `RelayClient`'s `max_tunn
 
 ---
 
-## 8. Honest Engineering Takeaways & Known Limitations
+## 8. JAHR Adaptive Hedged Scheduler Evaluation
+
+Full results, Pareto budget sweep, live `noq 1.7` findings, and reproduction commands live in [docs/SCHEDULER_EVAL.md](SCHEDULER_EVAL.md) (design in [ADR-0006](adr/0006-adaptive-hedged-scheduler.md)).
+
+- **Control-plane cost (`core_control_plane` release):** `jahr_2_interactive_calm` **`51.9 ns`** median (`p95: 68.3 ns`), `jahr_2_interactive_impaired` **`48.2 ns`**, `jahr_16_interactive` **`308.2 ns`**.
+- **25,000-sample calibrated trace suite (`scheduler_eval`):**
+  - `T1_wifi_walkout`: `p99` **`129.1 ms → 43.5 ms` (`-66.3%`)** vs. `MinRtt` with `5.0%` hedged / `25.1%` metered TX (vs. `90.5%` / `100.0%` for `AlwaysRedundant`).
+  - `T2_burst_interference`: `p99` **`133.4 ms → 44.8 ms` (`-66.5%`)** vs. `MinRtt` with `7.0%` hedged / `29.4%` metered TX (vs. `93.2%` / `100.0%` for `AlwaysRedundant`).
+  - `T4_calm_control`: **`0.0%` metered waste** (`100.0%` for `AlwaysRedundant`).
+  - `T5_macos_roam_profile` (`0.55 s` host `en0` outage): `p99.9` **`168.9 ms → 136.5 ms` (`-19.2%`)** with `4.2%` hedged.
+
+---
+
+## 9. Honest Engineering Takeaways & Known Limitations
 
 1. **Control-plane overhead is negligible:** Path health evaluation (`5.3 ns`), registry updates (`15.4 ns`), deduplication (`48.7 ns`), and 2–16 path scheduling (`25.8–374.4 ns`) are orders of magnitude below network RTTs.
 2. **Single-path raw loopback throughput favors `quinn`:** Over a single clean loopback path, `noq` multipath framing delivered **178.7 MiB/s vs. 189.6 MiB/s** (~5.7% lower). Multipath should **not** be enabled unconditionally for single-interface loopback/LAN workloads that don't need it.

@@ -43,6 +43,16 @@
 
 ---
 
+## Adaptive Hedged Scheduling (JAHR)
+
+<p align="center">
+  <img src="docs/assets/jahr-pareto-eval.png" alt="JAHR Pareto frontier showing 66.3%–66.5% p99 tail-latency reduction vs MinRtt with 3.4x–4x less metered cellular TX than AlwaysRedundant" width="100%" />
+</p>
+
+<p align="center"><sub><strong>JAHR</strong> cuts <code>p99</code> latency by <strong>66.3%–66.5%</strong> vs. <code>MinRtt</code> across 25,000 calibrated handoff samples (<code>51.9 ns</code>/decision), using <strong>3.4×–4× less metered data</strong> than <code>AlwaysRedundant</code> and <strong>0.0%</strong> when calm · <a href="docs/SCHEDULER_EVAL.md">Evaluation</a> · <a href="docs/adr/0006-adaptive-hedged-scheduler.md">ADR-0006</a></sub></p>
+
+---
+
 ## Quick Start
 
 ```rust
@@ -138,6 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Deterministic UDP impairment proxy (`hodion::sim::ImpairmentProxy`) | `hodion-transport` | Tested | Simulated loopback harness |
 | Live QUIC migration & auto outage recovery | `hodion-transport` / `hodion` | Tested | Preserves open streams & `SessionId` on `Node` & `MultipathNode` |
 | Intent-aware multipath scheduler & `RedundantDeduplicator` | `hodion-core` | Benchmarked | `PrimaryBackup`, `MinRtt`, `Redundant`, `IntentAware` |
+| JAHR adaptive hedged scheduler (`AdaptiveHedgedScheduler`) | `hodion-core` / `hodion` | Benchmarked | `send_hedged`, debt-preserving metered budget, `48–52 ns` ([ADR-0006](docs/adr/0006-adaptive-hedged-scheduler.md)) |
 | Autonomous `PathManager` & health monitor (`Weak` handles) | `hodion-core` / `hodion` | Tested | `connect_managed`, probe-failure `PATH_ABANDON` |
 | Signed LAN multicast discovery (`LanBeacon`, `LanPeerLocator`) | `hodion-core` / `hodion` | Tested | 119-byte signed beacons + replay cache |
 | RFC 5389 STUN codec & signed UDP hole punching | `hodion-core` / `hodion` | Tested | IPv4/IPv6 `XOR-MAPPED-ADDRESS` + socket handover |
@@ -167,7 +178,7 @@ cargo run -p hodion --example autonomous_multipath
 cargo run --release -p hodion --example soak_test -- --mode all --secs 30
 ```
 
-[ARCHITECTURE.md](ARCHITECTURE.md) · [RESEARCH.md](RESEARCH.md) · [ROADMAP.md](ROADMAP.md) · [THREAT_MODEL.md](THREAT_MODEL.md) · [Developer Guide](docs/DEVELOPER_GUIDE.md) · [Compatibility](docs/COMPATIBILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Audit Scope](docs/AUDIT_SCOPE.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [ADRs](docs/adr/)
+[ARCHITECTURE.md](ARCHITECTURE.md) · [RESEARCH.md](RESEARCH.md) · [ROADMAP.md](ROADMAP.md) · [THREAT_MODEL.md](THREAT_MODEL.md) · [Developer Guide](docs/DEVELOPER_GUIDE.md) · [Compatibility](docs/COMPATIBILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Scheduler Eval](docs/SCHEDULER_EVAL.md) · [Audit Scope](docs/AUDIT_SCOPE.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [ADRs](docs/adr/)
 
 ## License
 
