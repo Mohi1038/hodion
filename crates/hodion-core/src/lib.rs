@@ -77,6 +77,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adaptive_scheduler;
 mod capability;
 mod dedup;
 mod discovery;
@@ -96,6 +97,9 @@ mod replay;
 mod scheduler;
 mod session;
 
+pub use adaptive_scheduler::{
+    AdaptiveHedgedConfig, AdaptiveHedgedScheduler, AdaptiveSchedulerStats,
+};
 pub use capability::TransportCapabilities;
 pub use dedup::{
     DEFAULT_DEDUP_WINDOW, REDUNDANT_FRAME_HEADER_LEN, REDUNDANT_FRAME_MAGIC,
