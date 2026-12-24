@@ -137,6 +137,27 @@ async fn jahr_hedges_only_when_primary_impairs_and_delivers_all_messages() {
     client.close();
 }
 
+async fn wait_for_path_state(
+    session: &hodion::MultipathSession,
+    path_id: PathId,
+    target: PathState,
+    attempts: usize,
+    delay: Duration,
+) -> bool {
+    for _ in 0..attempts {
+        let _ = session.ping_path(path_id);
+        tokio::time::sleep(delay).await;
+        if session
+            .path_snapshots()
+            .iter()
+            .any(|s| s.id == path_id && s.state == target)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[tokio::test]
 async fn degraded_path_recovers_via_path_snapshots_without_path_manager() {
     let server_kp = Keypair::generate().unwrap_or_else(|e| panic!("server key: {e}"));
@@ -213,20 +234,18 @@ async fn degraded_path_recovers_via_path_snapshots_without_path_manager() {
         loss_rate: 0.35,
         ..LinkProfile::default()
     });
-    let mut became_degraded = false;
-    for _ in 0..40 {
-        let _ = session.ping_path(path0);
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        if session
-            .path_snapshots()
-            .iter()
-            .any(|s| s.id == path0 && s.state == PathState::Degraded)
-        {
-            became_degraded = true;
-            break;
-        }
-    }
-    assert!(became_degraded, "path 0 should become Degraded under 35% loss");
+    let became_degraded = wait_for_path_state(
+        &session,
+        path0,
+        PathState::Degraded,
+        40,
+        Duration::from_millis(25),
+    )
+    .await;
+    assert!(
+        became_degraded,
+        "path 0 should become Degraded under 35% loss"
+    );
 
     // Clear loss and exchange clean pings/streams — path 0 must recover to Active
     // via windowed loss decay + path_recovery_streaks without enable_path_manager.
@@ -235,19 +254,14 @@ async fn degraded_path_recovers_via_path_snapshots_without_path_manager() {
         loss_rate: 0.0,
         ..LinkProfile::default()
     });
-    let mut recovered = false;
-    for _ in 0..40 {
-        let _ = session.ping_path(path0);
-        tokio::time::sleep(Duration::from_millis(35)).await;
-        if session
-            .path_snapshots()
-            .iter()
-            .any(|s| s.id == path0 && s.state == PathState::Active)
-        {
-            recovered = true;
-            break;
-        }
-    }
+    let recovered = wait_for_path_state(
+        &session,
+        path0,
+        PathState::Active,
+        40,
+        Duration::from_millis(35),
+    )
+    .await;
     assert!(
         recovered,
         "path 0 must recover back to Active via path_snapshots() once loss clears"

@@ -918,36 +918,12 @@ impl MultipathSession {
         };
         let now = self.inner.started_at.elapsed();
         let ids = conn.path_ids();
-        let costs = self
-            .inner
-            .path_costs
-            .read()
-            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
-        let states = self
-            .inner
-            .path_states
-            .read()
-            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
-        let health_config = self
-            .inner
-            .health_config
-            .read()
-            .map_or_else(|_| PathHealthConfig::default(), |g| g.clone());
-        let probe_failures = self
-            .inner
-            .path_probe_failures
-            .read()
-            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
-        let recovery_streaks = self
-            .inner
-            .path_recovery_streaks
-            .read()
-            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
-        let healthy_rx = self
-            .inner
-            .path_healthy_rx
-            .read()
-            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
+        let costs = clone_rw(&self.inner.path_costs);
+        let states = clone_rw(&self.inner.path_states);
+        let health_config = clone_rw(&self.inner.health_config);
+        let probe_failures = clone_rw(&self.inner.path_probe_failures);
+        let recovery_streaks = clone_rw(&self.inner.path_recovery_streaks);
+        let healthy_rx = clone_rw(&self.inner.path_healthy_rx);
 
         let mut snapshots = Vec::with_capacity(ids.len());
         let mut updates = Vec::new();
@@ -964,36 +940,15 @@ impl MultipathSession {
             let prev_streak = recovery_streaks.get(&id).copied().unwrap_or(0);
             let prev_healthy_rx = healthy_rx.get(&id).copied().unwrap_or(0);
 
-            let silent = path_counters
-                .observed
-                .last_activity_at
-                .is_some_and(|last| now.saturating_sub(last) >= health_config.suspect_silence);
-            let loss = if path_counters.observed.loss_rate.is_finite() {
-                path_counters.observed.loss_rate.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let impaired = loss >= health_config.degraded_loss_rate
-                || path_counters
-                    .observed
-                    .srtt
-                    .is_some_and(|rtt| rtt >= health_config.degraded_rtt);
-
-            let mut streak = prev_streak;
-            let mut streak_dirty = false;
-            let mut next_healthy_rx = None;
-            if impaired || silent || failures > 0 {
-                streak = 0;
-                streak_dirty = prev_streak != 0 || prev_healthy_rx != path_counters.udp_rx_datagrams;
-                next_healthy_rx = Some(path_counters.udp_rx_datagrams);
-            } else if matches!(current, PathState::Degraded | PathState::Suspect)
-                && path_counters.observed.last_activity_at.is_some()
-                && path_counters.udp_rx_datagrams > prev_healthy_rx
-            {
-                streak = prev_streak.saturating_add(1);
-                streak_dirty = true;
-                next_healthy_rx = Some(path_counters.udp_rx_datagrams);
-            }
+            let (mut streak, mut streak_dirty, mut next_healthy_rx) = evaluate_recovery_streak(
+                current,
+                &path_counters,
+                failures,
+                prev_streak,
+                prev_healthy_rx,
+                now,
+                &health_config,
+            );
 
             let estimated = EstimatedPathMetrics::derive(&path_counters.observed, failures, streak);
             let next = evaluate_path_health(
@@ -1028,34 +983,7 @@ impl MultipathSession {
             });
         }
 
-        if !streak_updates.is_empty() {
-            if let Ok(mut guard) = self.inner.path_recovery_streaks.write() {
-                for &(id, streak, _) in &streak_updates {
-                    guard.insert(id, streak);
-                }
-            }
-            if let Ok(mut guard) = self.inner.path_healthy_rx.write() {
-                for &(id, _, rx) in &streak_updates {
-                    if let Some(rx_count) = rx {
-                        guard.insert(id, rx_count);
-                    }
-                }
-            }
-        }
-
-        if !updates.is_empty() {
-            if let Ok(mut guard) = self.inner.path_states.write() {
-                for &(id, _, next) in &updates {
-                    guard.insert(id, next);
-                }
-            }
-            for (path_id, from, to) in updates {
-                let _ =
-                    self.inner
-                        .events
-                        .send(SessionEvent::PathStateChanged { path_id, from, to });
-            }
-        }
+        apply_snapshot_updates(&self.inner, &streak_updates, updates);
 
         let current_session_state = self.state();
         if matches!(
@@ -1783,5 +1711,84 @@ impl MultipathBidiStream {
     /// `max_bytes`.
     pub async fn read_to_end(&mut self, max_bytes: usize) -> Result<Vec<u8>, HodionError> {
         Ok(self.recv.read_to_end(max_bytes).await?)
+    }
+}
+
+fn clone_rw<T: Clone + Default>(lock: &RwLock<T>) -> T {
+    lock.read().map_or_else(|_| T::default(), |g| g.clone())
+}
+
+fn apply_snapshot_updates(
+    inner: &MultipathSessionInner,
+    streak_updates: &[(PathId, u32, Option<u64>)],
+    state_updates: Vec<(PathId, PathState, PathState)>,
+) {
+    if !streak_updates.is_empty() {
+        if let Ok(mut guard) = inner.path_recovery_streaks.write() {
+            for &(id, streak, _) in streak_updates {
+                guard.insert(id, streak);
+            }
+        }
+        if let Ok(mut guard) = inner.path_healthy_rx.write() {
+            for &(id, _, rx) in streak_updates {
+                if let Some(rx_count) = rx {
+                    guard.insert(id, rx_count);
+                }
+            }
+        }
+    }
+
+    if !state_updates.is_empty() {
+        if let Ok(mut guard) = inner.path_states.write() {
+            for &(id, _, next) in &state_updates {
+                guard.insert(id, next);
+            }
+        }
+        for (path_id, from, to) in state_updates {
+            let _ = inner
+                .events
+                .send(SessionEvent::PathStateChanged { path_id, from, to });
+        }
+    }
+}
+
+fn evaluate_recovery_streak(
+    current: PathState,
+    path_counters: &MultipathPathStats,
+    failures: u32,
+    prev_streak: u32,
+    prev_healthy_rx: u64,
+    now: std::time::Duration,
+    health_config: &PathHealthConfig,
+) -> (u32, bool, Option<u64>) {
+    let silent = path_counters
+        .observed
+        .last_activity_at
+        .is_some_and(|last| now.saturating_sub(last) >= health_config.suspect_silence);
+    let loss = if path_counters.observed.loss_rate.is_finite() {
+        path_counters.observed.loss_rate.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let impaired = loss >= health_config.degraded_loss_rate
+        || path_counters
+            .observed
+            .srtt
+            .is_some_and(|rtt| rtt >= health_config.degraded_rtt);
+
+    if impaired || silent || failures > 0 {
+        let dirty = prev_streak != 0 || prev_healthy_rx != path_counters.udp_rx_datagrams;
+        (0, dirty, Some(path_counters.udp_rx_datagrams))
+    } else if matches!(current, PathState::Degraded | PathState::Suspect)
+        && path_counters.observed.last_activity_at.is_some()
+        && path_counters.udp_rx_datagrams > prev_healthy_rx
+    {
+        (
+            prev_streak.saturating_add(1),
+            true,
+            Some(path_counters.udp_rx_datagrams),
+        )
+    } else {
+        (prev_streak, false, None)
     }
 }

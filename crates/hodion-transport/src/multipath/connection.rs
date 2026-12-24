@@ -252,12 +252,10 @@ impl MultipathConnection {
         let sent = stats.sent_packets;
         let lost = stats.lost_packets;
         let (loss_rate, rtt_var) = self.path_metrics.write().map_or((0.0, None), |mut guard| {
-            guard.entry(path_id).or_default().observe(
-                sent,
-                lost,
-                stats.rtt,
-                stats.udp_rx.datagrams,
-            )
+            guard
+                .entry(path_id)
+                .or_default()
+                .observe(sent, lost, stats.rtt, stats.udp_rx.datagrams)
         });
         let last_activity_at =
             record_rx_activity(&self.path_activity, path_id, stats.udp_rx.datagrams, now);

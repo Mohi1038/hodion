@@ -88,8 +88,8 @@ impl PathMetricsTracker {
                 } else {
                     LOSS_ALPHA_DOWN
                 };
-                self.ewma_loss = (self.ewma_loss + alpha * (sample_loss - self.ewma_loss))
-                    .clamp(0.0, 1.0);
+                self.ewma_loss =
+                    (self.ewma_loss + alpha * (sample_loss - self.ewma_loss)).clamp(0.0, 1.0);
                 if sample_loss == 0.0 && self.ewma_loss < LOSS_ZERO_EPSILON {
                     self.ewma_loss = 0.0;
                 }
