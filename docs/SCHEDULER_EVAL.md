@@ -77,19 +77,24 @@ cargo bench -p hodion-core --bench core_control_plane --offline
 
 ---
 
-## Tier 2 — Live `noq 1.7` Wire Observation (Honest Finding)
+## Tier 2 — Live `noq 1.7` Wire Evaluation (Before & After Transport Fixes)
 
-Running `120` live `noq 1.7` (`aws-lc-rs` + `X25519MLKEM768`) messages (`0..29` calm, `30..84` Wi-Fi `25%` loss + `25 ms` jitter, `85..119` calm, periodic ping every `5` msgs) uncovered a real transport-layer health-classification caveat:
+Running `120` live `noq 1.7` (`aws-lc-rs` + `X25519MLKEM768`) messages (`0..29` calm, `30..84` Wi-Fi `25%` loss + `25 ms` jitter, `85..119` calm, periodic ping every `5` msgs) initially uncovered two real transport/runtime defects:
+
+1. **Cumulative lifetime `loss_rate`:** `MultipathConnection::path_stats()` and `QuicConnection::observed_metrics()` divided lifetime `lost_packets / sent_packets`, causing `2–3` initial loopback handshake PTO losses to latch `PathId(0)` as `Degraded` from message `0` onward (and masking fresh loss bursts on long sessions).
+2. **Stalled recovery streaks:** `MultipathSession::path_snapshots()` never incremented `path_recovery_streaks` when a `Degraded`/`Suspect` path received healthy inbound datagrams, so sessions without `enable_path_manager` stayed latched in `Degraded` permanently.
+
+Both are now fixed: `hodion-transport` tracks per-path windowed counter-delta EWMA `loss_rate` (`α_up = 0.45`, `α_down = 0.30`) and RFC 6298 derived `rtt_var` via `PathMetricsTracker` (seeded from baseline counters on connection/path open), and `MultipathSession::path_snapshots()` advances `path_recovery_streaks` on fresh healthy RX datagrams.
+
+### Measured Live `noq 1.7` Results (Post-Fix)
 
 | Scheduler | Delivered | p50 (ms) | p95 (ms) | p99 (ms) | Wi-Fi Drops | Hedged % | Metered TX % |
 | :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
-| `MinRtt` | 120/120 | 20.8 | 22.0 | 22.2 | 69 | 0.0% | 96.7% |
-| `AlwaysRedundant` | 120/120 | 20.9 | 21.9 | 22.2 | 73 | 0.0% | 95.8% |
-| `JAHR (15% budget)` | 120/120 | 20.9 | 21.9 | 22.1 | 75 | 0.0% | 96.7% |
+| `MinRtt` | 120/120 | 20.6 | 21.8 | 32.9 | 73 | 0.0% | 50.0% |
+| `AlwaysRedundant` | 120/120 | 20.7 | 21.9 | 22.1 | 75 | 45.0% | 96.7% |
+| **`JAHR (15% budget)`** | **120/120** | **20.7** | **22.0** | **32.9** | 71 | **15.8%** | **66.7%** |
 
-**Root cause observed directly in `path_snapshots()`:** `noq` recorded `2–3` lost packets during the initial loopback `connect()` handshake (`init p0(wifi)=(Degraded, 18.7 ms, lost=2)` vs. `p1(5g)=(Active, 31.2 ms, lost=0)`). Because `evaluate_path_health` uses cumulative lifetime `lost_packets / sent_packets` against `degraded_loss_rate: 0.05`, all three schedulers strictly preferred `Active` `PathId(1)` from message `0` onward. (In an earlier run where `p0` started `Active`, `MinRtt` suffered `p99 = 35.9 ms` at `67.5%` metered TX while `AlwaysRedundant` stayed at `p99 = 24.2 ms` with `31.7%` hedged.)
-
-**Actionable engineering follow-up:** Expose JAHR's windowed counter-delta loss estimator inside `evaluate_path_health` so transient handshake PTO losses cannot permanently latch a fast unmetered path as `Degraded`.
+*Before the fix, all three schedulers were latched onto metered `PathId(1)` (`95.8–96.7%` metered TX, `0.0%` hedged). After the fix, `MinRtt` starts `Active` on Wi-Fi (`50.0%` metered TX), `AlwaysRedundant` still consumes `96.7%` metered TX (`45.0%` hedged, `p99 = 22.1 ms`), and `JAHR (15% budget)` hedges right at its budget (`15.8%` hedged) while cutting metered TX by **30.0 percentage points** vs. `AlwaysRedundant` (`66.7%` vs. `96.7%`). Note that on localhost, `noq` can still emit post-handshake `NEW_CONNECTION_ID`/control PTO losses (`lost = 4`) right after `from_noq` returns on some runs (`AlwaysRedundant` and `JAHR` started `Degraded` on this run and recovered dynamically via the new windowed EWMA + recovery streaks).*
 
 ---
 

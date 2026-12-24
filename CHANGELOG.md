@@ -29,6 +29,8 @@ Hardening, supply-chain security, post-quantum TLS migration, Linux `netns` + Wi
 ### Security & Fixed
 - **Idle Relay Tunnel Eviction (`RelayClient`):** Fixed a real FD/task exhaustion bug caught by `soak_test` at 64 peers by adding `tunnel_idle_ttl` (default `120s`), per-tunnel `last_active_ms` tracking, automatic idle pruning on refresh/limit hits, and public `remove_tunnel` / `active_tunnels` methods (`crates/hodion/src/relay.rs`).
 - **macOS Keychain Secret Handling:** Hardened `MacosKeychainStore::save` (`crates/hodion/src/keystore.rs`) to pass secrets via `/usr/bin/security -i` stdin instead of CLI `-w` argv, with strict command quoting/validation and buffer zeroization.
+- **Windowed Loss EWMA & Derived `rtt_var` (`hodion-transport`):** Replaced lifetime cumulative `lost_packets / sent_packets` in `MultipathConnection::path_stats()` and `QuicConnection::observed_metrics()` with `PathMetricsTracker` (asymmetric counter-delta EWMA `α_up = 0.45` / `α_down = 0.30` seeded at connection/path open + RFC 6298 derived `rtt_var`), eliminating both startup handshake PTO latches and burst-loss blindness on long sessions.
+- **Path Recovery Streak Progression (`MultipathSession::path_snapshots()`):** Fixed a bug where `path_recovery_streaks` was read but never incremented when a `Degraded`/`Suspect` path received healthy inbound datagrams, allowing degraded paths to recover cleanly back to `Active` even without `enable_path_manager`.
 - **Packaging & Lints:** Removed redundant `homepage` keys flagged by Cargo 1.100 and eliminated non-macOS `unused_mut` warnings in `hodion-net`.
 
 ---
