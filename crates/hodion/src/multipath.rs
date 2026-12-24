@@ -569,6 +569,7 @@ struct MultipathSessionInner {
     path_statuses: RwLock<BTreeMap<PathId, MultipathPathStatus>>,
     path_probe_failures: RwLock<BTreeMap<PathId, u32>>,
     path_recovery_streaks: RwLock<BTreeMap<PathId, u32>>,
+    path_healthy_rx: RwLock<BTreeMap<PathId, u64>>,
     health_config: RwLock<PathHealthConfig>,
     next_redundant_seq: AtomicU64,
     dedup: Mutex<RedundantDeduplicator>,
@@ -638,6 +639,7 @@ impl MultipathSession {
             path_statuses: RwLock::new(statuses),
             path_probe_failures: RwLock::new(BTreeMap::new()),
             path_recovery_streaks: RwLock::new(BTreeMap::new()),
+            path_healthy_rx: RwLock::new(BTreeMap::new()),
             health_config: RwLock::new(PathHealthConfig::default()),
             next_redundant_seq: AtomicU64::new(1),
             dedup: Mutex::new(RedundantDeduplicator::default()),
@@ -878,6 +880,9 @@ impl MultipathSession {
         if let Ok(mut streaks) = self.inner.path_recovery_streaks.write() {
             streaks.remove(&path_id);
         }
+        if let Ok(mut healthy_rx) = self.inner.path_healthy_rx.write() {
+            healthy_rx.remove(&path_id);
+        }
         let _ = self.inner.events.send(SessionEvent::PathClosed { path_id });
         Ok(())
     }
@@ -938,9 +943,15 @@ impl MultipathSession {
             .path_recovery_streaks
             .read()
             .map_or_else(|_| BTreeMap::new(), |g| g.clone());
+        let healthy_rx = self
+            .inner
+            .path_healthy_rx
+            .read()
+            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
 
         let mut snapshots = Vec::with_capacity(ids.len());
         let mut updates = Vec::new();
+        let mut streak_updates = Vec::new();
         let mut any_active = false;
         let mut any_degraded_or_suspect = false;
 
@@ -950,7 +961,40 @@ impl MultipathSession {
             };
             let current = states.get(&id).copied().unwrap_or(PathState::Active);
             let failures = probe_failures.get(&id).copied().unwrap_or(0);
-            let streak = recovery_streaks.get(&id).copied().unwrap_or(0);
+            let prev_streak = recovery_streaks.get(&id).copied().unwrap_or(0);
+            let prev_healthy_rx = healthy_rx.get(&id).copied().unwrap_or(0);
+
+            let silent = path_counters
+                .observed
+                .last_activity_at
+                .is_some_and(|last| now.saturating_sub(last) >= health_config.suspect_silence);
+            let loss = if path_counters.observed.loss_rate.is_finite() {
+                path_counters.observed.loss_rate.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let impaired = loss >= health_config.degraded_loss_rate
+                || path_counters
+                    .observed
+                    .srtt
+                    .is_some_and(|rtt| rtt >= health_config.degraded_rtt);
+
+            let mut streak = prev_streak;
+            let mut streak_dirty = false;
+            let mut next_healthy_rx = None;
+            if impaired || silent || failures > 0 {
+                streak = 0;
+                streak_dirty = prev_streak != 0 || prev_healthy_rx != path_counters.udp_rx_datagrams;
+                next_healthy_rx = Some(path_counters.udp_rx_datagrams);
+            } else if matches!(current, PathState::Degraded | PathState::Suspect)
+                && path_counters.observed.last_activity_at.is_some()
+                && path_counters.udp_rx_datagrams > prev_healthy_rx
+            {
+                streak = prev_streak.saturating_add(1);
+                streak_dirty = true;
+                next_healthy_rx = Some(path_counters.udp_rx_datagrams);
+            }
+
             let estimated = EstimatedPathMetrics::derive(&path_counters.observed, failures, streak);
             let next = evaluate_path_health(
                 current,
@@ -959,6 +1003,14 @@ impl MultipathSession {
                 now,
                 &health_config,
             );
+            if next == PathState::Active && current != PathState::Active {
+                streak = 0;
+                streak_dirty = true;
+                next_healthy_rx = Some(path_counters.udp_rx_datagrams);
+            }
+            if streak_dirty {
+                streak_updates.push((id, streak, next_healthy_rx));
+            }
             if next != current {
                 updates.push((id, current, next));
             }
@@ -974,6 +1026,21 @@ impl MultipathSession {
                 observed: path_counters.observed,
                 estimated,
             });
+        }
+
+        if !streak_updates.is_empty() {
+            if let Ok(mut guard) = self.inner.path_recovery_streaks.write() {
+                for &(id, streak, _) in &streak_updates {
+                    guard.insert(id, streak);
+                }
+            }
+            if let Ok(mut guard) = self.inner.path_healthy_rx.write() {
+                for &(id, _, rx) in &streak_updates {
+                    if let Some(rx_count) = rx {
+                        guard.insert(id, rx_count);
+                    }
+                }
+            }
         }
 
         if !updates.is_empty() {
@@ -1523,6 +1590,9 @@ impl MultipathSessionInner {
         }
         if let Ok(mut streaks) = self.path_recovery_streaks.write() {
             streaks.clear();
+        }
+        if let Ok(mut healthy_rx) = self.path_healthy_rx.write() {
+            healthy_rx.clear();
         }
         if let Ok(mut abort_guard) = self.redundant_abort.lock()
             && let Some(abort) = abort_guard.take()
