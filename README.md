@@ -7,6 +7,7 @@
 <p>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/ci.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/security.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/security.yml/badge.svg" alt="Security" /></a>
+  <a href="https://github.com/Mohi1038/hodion/actions/workflows/fuzz.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/fuzz.yml/badge.svg" alt="Fuzz" /></a>
   <img src="https://img.shields.io/badge/Rust-1.89%2B-0D1117?logo=rust&logoColor=white" alt="Rust 1.89+" />
   <img src="https://img.shields.io/badge/unsafe-forbidden-34D399" alt="#![forbid(unsafe_code)]" />
   <img src="https://img.shields.io/badge/TLS%201.3-X25519MLKEM768-818CF8" alt="TLS 1.3 + X25519MLKEM768" />
