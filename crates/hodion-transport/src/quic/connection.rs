@@ -1,6 +1,7 @@
 //! Authenticated `quinn` connection, stream, and datagram wrappers.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,6 +11,7 @@ use rustls_pki_types::CertificateDer;
 
 use crate::TransportKind;
 use crate::error::TransportError;
+use crate::metrics::PathMetricsTracker;
 use crate::quic::tls::decode_ed25519_spki;
 
 /// An authenticated single-path QUIC connection carrying HODION traffic.
@@ -17,12 +19,23 @@ use crate::quic::tls::decode_ed25519_spki;
 pub struct QuicConnection {
     inner: Connection,
     remote_peer: PeerId,
+    metrics: Arc<RwLock<PathMetricsTracker>>,
 }
 
 impl QuicConnection {
     pub(crate) fn from_quinn(inner: Connection) -> Result<Self, TransportError> {
         let remote_peer = extract_remote_peer(&inner)?;
-        Ok(Self { inner, remote_peer })
+        let stats = inner.stats();
+        let metrics = PathMetricsTracker::new(
+            stats.path.sent_packets,
+            stats.path.lost_packets,
+            stats.udp_rx.datagrams,
+        );
+        Ok(Self {
+            inner,
+            remote_peer,
+            metrics: Arc::new(RwLock::new(metrics)),
+        })
     }
 
     /// Returns the cryptographically authenticated remote [`PeerId`].
@@ -62,21 +75,18 @@ impl QuicConnection {
     /// recorded in `last_activity_at` once inbound UDP datagrams have been
     /// observed on the connection.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn observed_metrics(&self, now: Duration) -> ObservedPathMetrics {
         let stats = self.inner.stats();
         let sent = stats.path.sent_packets;
         let lost = stats.path.lost_packets;
-        let loss_rate = if sent > 0 {
-            (lost as f64 / sent as f64).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (loss_rate, rtt_var) = self.metrics.write().map_or((0.0, None), |mut tracker| {
+            tracker.observe(sent, lost, stats.path.rtt, stats.udp_rx.datagrams)
+        });
         let last_activity_at = (stats.udp_rx.datagrams > 0).then_some(now);
 
         ObservedPathMetrics {
             srtt: Some(stats.path.rtt),
-            rtt_var: None,
+            rtt_var,
             loss_rate,
             bytes_in_flight: 0,
             cwnd: stats.path.cwnd,

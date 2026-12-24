@@ -39,6 +39,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod metrics;
 mod multipath;
 mod quic;
 pub mod sim;

@@ -13,6 +13,7 @@ use rustls_pki_types::CertificateDer;
 
 use crate::TransportKind;
 use crate::error::TransportError;
+use crate::metrics::PathMetricsTracker;
 use crate::multipath::config::{MultipathAffinity, MultipathPathStats, MultipathPathStatus};
 use crate::quic::tls::decode_ed25519_spki;
 
@@ -27,17 +28,27 @@ pub struct MultipathConnection {
     known_paths: Arc<RwLock<Vec<PathId>>>,
     path_remotes: Arc<RwLock<BTreeMap<PathId, SocketAddr>>>,
     path_activity: Arc<RwLock<BTreeMap<PathId, (u64, Duration)>>>,
+    path_metrics: Arc<RwLock<BTreeMap<PathId, PathMetricsTracker>>>,
 }
 
 impl MultipathConnection {
     pub(crate) fn from_noq(inner: Connection) -> Result<Self, TransportError> {
         let remote_peer = extract_remote_peer(&inner)?;
         let mut remotes = BTreeMap::new();
-        if let Some(addr) = inner
-            .path(noq::PathId::from(0_u32))
-            .and_then(|p| p.remote_address().ok())
-        {
+        let path0 = noq::PathId::from(0_u32);
+        if let Some(addr) = inner.path(path0).and_then(|p| p.remote_address().ok()) {
             remotes.insert(PathId::new(0), addr);
+        }
+        let mut metrics = BTreeMap::new();
+        if let Some(stats) = inner.path_stats(path0) {
+            metrics.insert(
+                PathId::new(0),
+                PathMetricsTracker::new(
+                    stats.sent_packets,
+                    stats.lost_packets,
+                    stats.udp_rx.datagrams,
+                ),
+            );
         }
         Ok(Self {
             inner,
@@ -45,6 +56,7 @@ impl MultipathConnection {
             known_paths: Arc::new(RwLock::new(vec![PathId::new(0)])),
             path_remotes: Arc::new(RwLock::new(remotes)),
             path_activity: Arc::new(RwLock::new(BTreeMap::new())),
+            path_metrics: Arc::new(RwLock::new(metrics)),
         })
     }
 
@@ -137,6 +149,19 @@ impl MultipathConnection {
                     if let Ok(mut remotes) = self.path_remotes.write() {
                         remotes.insert(id, remote_addr);
                     }
+                    if let Ok(mut metrics) = self.path_metrics.write() {
+                        let tracker = self.inner.path_stats(path.id()).map_or_else(
+                            PathMetricsTracker::default,
+                            |stats| {
+                                PathMetricsTracker::new(
+                                    stats.sent_packets,
+                                    stats.lost_packets,
+                                    stats.udp_rx.datagrams,
+                                )
+                            },
+                        );
+                        metrics.insert(id, tracker);
+                    }
                     return Ok(id);
                 }
                 Err(PathError::RemoteCidsExhausted) if attempt + 1 < MAX_CID_RETRIES => {
@@ -198,6 +223,9 @@ impl MultipathConnection {
         if let Ok(mut activity) = self.path_activity.write() {
             activity.remove(&path_id);
         }
+        if let Ok(mut metrics) = self.path_metrics.write() {
+            metrics.remove(&path_id);
+        }
         Ok(())
     }
 
@@ -218,17 +246,19 @@ impl MultipathConnection {
 
     /// Returns per-path transport counters observed directly from `noq`.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn path_stats(&self, path_id: PathId, now: Duration) -> Option<MultipathPathStats> {
         let noq_id = to_noq_path_id(path_id).ok()?;
         let stats = self.inner.path_stats(noq_id)?;
         let sent = stats.sent_packets;
         let lost = stats.lost_packets;
-        let loss_rate = if sent > 0 {
-            (lost as f64 / sent as f64).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (loss_rate, rtt_var) = self.path_metrics.write().map_or((0.0, None), |mut guard| {
+            guard.entry(path_id).or_default().observe(
+                sent,
+                lost,
+                stats.rtt,
+                stats.udp_rx.datagrams,
+            )
+        });
         let last_activity_at =
             record_rx_activity(&self.path_activity, path_id, stats.udp_rx.datagrams, now);
 
@@ -236,7 +266,7 @@ impl MultipathConnection {
             path_id,
             observed: ObservedPathMetrics {
                 srtt: (stats.udp_rx.datagrams > 0).then_some(stats.rtt),
-                rtt_var: None,
+                rtt_var,
                 loss_rate,
                 bytes_in_flight: 0,
                 cwnd: stats.cwnd,
