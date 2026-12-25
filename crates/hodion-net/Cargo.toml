@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/hodion-net"
 keywords.workspace = true
 categories.workspace = true
 description = "OS network interface discovery, dynamic watcher, and per-interface UDP socket binding for HODION."

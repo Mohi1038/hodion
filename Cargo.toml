@@ -9,7 +9,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -45,6 +45,6 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = "1"
-hodion-core = { version = "0.1.0", path = "crates/hodion-core" }
-hodion-net = { version = "0.1.0", path = "crates/hodion-net" }
-hodion-transport = { version = "0.1.0", path = "crates/hodion-transport" }
+hodion-core = { version = "1.0.0-rc.1", path = "crates/hodion-core" }
+hodion-net = { version = "1.0.0-rc.1", path = "crates/hodion-net" }
+hodion-transport = { version = "1.0.0-rc.1", path = "crates/hodion-transport" }

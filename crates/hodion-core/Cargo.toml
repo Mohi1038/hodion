@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/hodion-core"
 keywords.workspace = true
 categories.workspace = true
 description = "Pure sans-I/O domain types, Ed25519 identity primitives, and explicit state machines for HODION."

@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "hodion"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "hodion-core",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "hodion-core"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "hodion-net"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "if-addrs",
  "socket2",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "hodion-transport"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "hodion-core",
