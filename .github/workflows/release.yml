@@ -28,13 +28,7 @@ jobs:
       - name: Verify git tag matches workspace version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          WS_VER=$(awk '
-            /^\[workspace\.package\]$/ { in_pkg = 1; next }
-            /^\[/ { in_pkg = 0 }
-            in_pkg && /^version[[:space:]]*=/ {
-              gsub(/.*"/, ""); sub(/".*/, ""); print; exit
-            }
-          ' Cargo.toml)
+          WS_VER=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           EXPECTED="v${WS_VER}"
           echo "Workspace version: ${WS_VER} | Tag: ${GITHUB_REF_NAME}"
           if [ "${EXPECTED}" != "${GITHUB_REF_NAME}" ]; then
