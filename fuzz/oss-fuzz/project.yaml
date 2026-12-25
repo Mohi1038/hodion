@@ -1,0 +1,10 @@
+homepage: "https://github.com/Mohi1038/hodion"
+language: rust
+# Replace with the maintainer email address linked to your Google account
+# before opening the onboarding pull request against google/oss-fuzz.
+primary_contact: "<your-email@example.com>"
+fuzzing_engines:
+  - libfuzzer
+sanitizers:
+  - address
+main_repo: "https://github.com/Mohi1038/hodion.git"
