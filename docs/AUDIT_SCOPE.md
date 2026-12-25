@@ -69,3 +69,11 @@ Every untrusted parser in `hodion-core` has a dedicated `libFuzzer` harness unde
 4. **LAN discovery & NAT hole-punching replay surface:** **Implemented & mutation-tested** — bounded fail-closed `ReplayCache` (`crates/hodion-core/src/replay.rs`) is wired into both `RelayServer` (`replay_cache_entries: 65_536`, `replay_rejected` metric) and `LanPeerLocator` (`replay_cache_entries: 16_384`), verified by `crates/hodion/tests/v05_production_hardening.rs`. Auditors should review eviction behavior and capacity sizing under spoofed-flood scenarios.
 5. **Keystore secret exposure on macOS:** **Hardened** — `MacosKeychainStore::save` (`crates/hodion/src/keystore.rs`) now pipes secrets through `/usr/bin/security -i` stdin with `format_keychain_add_command` validation/quoting and buffer zeroization rather than passing `-w <secret>` in process `argv`. Auditors should review the command-quoting logic and error paths.
 6. **Out-of-scope / known limitations:** Endpoint compromise, global PKI/revocation networks, traffic analysis / packet timing correlation, and side-channel guarantees beyond upstream `ed25519-dalek` / `aws-lc-rs`.
+
+---
+
+## 5. Audit Funding & Onboarding Resources
+
+- **NLnet grant proposal draft:** [`docs/grants/NLNET_GRANT_PROPOSAL.md`](grants/NLNET_GRANT_PROPOSAL.md) (for open-source grant-funded independent security audits at https://nlnet.nl/propose/).
+- **OSTIF / Radically Open Security / peer-review email brief:** [`docs/grants/OSTIF_AND_PEER_REVIEW_BRIEF.md`](grants/OSTIF_AND_PEER_REVIEW_BRIEF.md).
+- **Google OSS-Fuzz onboarding package:** [`fuzz/oss-fuzz/`](../fuzz/oss-fuzz/README.md) (`project.yaml`, `Dockerfile`, `build.sh`).
