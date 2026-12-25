@@ -6,6 +6,7 @@
 
 <p>
   <a href="https://github.com/Mohi1038/hodion/releases"><img src="https://img.shields.io/github/v/release/Mohi1038/hodion?include_prereleases&label=Release&color=38BDF8" alt="Release" /></a>
+  <a href="https://crates.io/crates/hodion"><img src="https://img.shields.io/crates/v/hodion?include_prereleases&color=F97316&label=crates.io" alt="crates.io" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/ci.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/security.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/security.yml/badge.svg" alt="Security" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/fuzz.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/fuzz.yml/badge.svg" alt="Fuzz" /></a>
@@ -57,11 +58,11 @@
 
 ## Quick Start
 
-Add HODION to your `Cargo.toml` (pre-crates.io release candidate):
+Add HODION to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-hodion = { git = "https://github.com/Mohi1038/hodion", tag = "v1.0.0-rc.1" }
+hodion = "1.0.0-rc.1"
 ```
 
 ```rust
