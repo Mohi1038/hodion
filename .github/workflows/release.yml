@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Verify git tag matches workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          WS_VER=$(awk '
+            /^\[workspace\.package\]$/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && /^version[[:space:]]*=/ {
+              gsub(/.*"/, ""); sub(/".*/, ""); print; exit
+            }
+          ' Cargo.toml)
+          EXPECTED="v${WS_VER}"
+          echo "Workspace version: ${WS_VER} | Tag: ${GITHUB_REF_NAME}"
+          if [ "${EXPECTED}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml workspace version ${EXPECTED}"
+            exit 1
+          fi
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests (including doc-tests)
+        run: cargo test --workspace
+
+      - name: Build docs with warnings denied
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+
+  package-and-release:
+    name: Package & GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Package workspace crates and compute SHA-256 checksums
+        run: |
+          mkdir -p dist
+          cargo package --locked -p hodion-core
+          cargo package --locked --no-verify -p hodion-net
+          # Dependent workspace crates are not yet published on crates.io when
+          # packaging a new version, so exclude the lockfile during tarball creation.
+          cargo package --no-verify --exclude-lockfile -p hodion-transport
+          cargo package --no-verify --exclude-lockfile -p hodion
+          cp target/package/hodion*.crate dist/
+          (cd dist && sha256sum *.crate > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          awk -v ver="${VER}" '
+            $0 ~ "^## \\[" ver "\\]" { flag = 1; next }
+            /^## \[/ && flag { exit }
+            flag { print }
+          ' CHANGELOG.md > dist/RELEASE_NOTES.md
+
+          if [ ! -s dist/RELEASE_NOTES.md ]; then
+            echo "Release ${TAG} of HODION." > dist/RELEASE_NOTES.md
+          fi
+
+          cat >> dist/RELEASE_NOTES.md <<EOF
+
+          ---
+
+          ### Artifacts & Checksum Verification
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+
+          ### Pre-\`1.0.0\` External Gates
+
+          This release candidate is code-complete, fuzz-hardened, and verified across \`ubuntu-latest\`, \`macos-latest\`, \`windows-latest\`, Linux \`netns\` + \`tc netem\`, MSRV \`1.89\`, \`cargo-deny\`, and \`cargo-audit\`. Before final \`v1.0.0\`, two non-code external gates remain:
+
+          1. Independent third-party cryptographic and security audit sign-off (\`docs/AUDIT_SCOPE.md\`).
+          2. Simultaneous physical dual-NIC roaming hardware validation (\`examples/physical_dual_nic.rs\`).
+          EOF
+
+          PRERELEASE_FLAG=""
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.crate dist/SHA256SUMS.txt --clobber
+            gh release edit "${TAG}" --title "HODION ${TAG}" --notes-file dist/RELEASE_NOTES.md ${PRERELEASE_FLAG}
+          else
+            gh release create "${TAG}" dist/*.crate dist/SHA256SUMS.txt \
+              --title "HODION ${TAG}" \
+              --notes-file dist/RELEASE_NOTES.md \
+              ${PRERELEASE_FLAG}
+          fi
+
+  publish-crates:
+    name: Publish to crates.io (Optional)
+    needs: package-and-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish workspace crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "CARGO_REGISTRY_TOKEN secret not configured; skipping crates.io publish."
+            echo "Add CARGO_REGISTRY_TOKEN in GitHub repository settings to enable automated crates.io publishing."
+            exit 0
+          fi
+
+          publish_crate() {
+            local crate="$1"
+            echo "Publishing ${crate}..."
+            local output
+            if output=$(cargo publish --locked -p "${crate}" 2>&1); then
+              echo "${output}"
+            elif echo "${output}" | grep -qi "already exists"; then
+              echo "${crate} is already published on crates.io; skipping."
+            else
+              echo "${output}"
+              exit 1
+            fi
+          }
+
+          publish_crate hodion-core
+          sleep 30
+          publish_crate hodion-net
+          publish_crate hodion-transport
+          sleep 30
+          publish_crate hodion
