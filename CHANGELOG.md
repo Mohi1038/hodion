@@ -8,7 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-Hardening, supply-chain security, post-quantum TLS migration, Linux `netns` + Windows CI validation, and soak leak verification following the `0.1.0` developer preview. Only two non-code external gates remain before `1.0.0`: independent third-party cryptographic audit sign-off and simultaneous physical dual-NIC field validation.
+---
+
+## [1.0.0-rc.1] - 2026-12-25
+
+First production-hardened release candidate following the `0.1.0` developer preview. Feature-complete, post-quantum TLS migrated (`aws-lc-rs` + `X25519MLKEM768`), soak-tested, fuzz-hardened (32.18M runs, 0 crashes), supply-chain audited (`cargo-deny` + `cargo-audit`), and validated across `ubuntu-latest`, `macos-latest`, `windows-latest`, Linux `netns` + `tc netem`, and MSRV `1.89`. Frozen for the two remaining non-code external gates before final `1.0.0`: independent third-party cryptographic audit sign-off and simultaneous physical dual-NIC field validation.
 
 ### Added
 - **Autonomous `PathManager` & `MultipathNode` parity:** `plan_multipath_actions`, `connect_managed`, `enable_path_manager`, `enable_health_monitor`, `PeerLocator`, datagrams, socket/interface migration, and Tier 2 outage recovery on `MultipathNode`.

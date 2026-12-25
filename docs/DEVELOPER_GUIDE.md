@@ -1,8 +1,8 @@
 # Developer Integration Guide
 
-This guide covers integrating **HODION** (`v0.1.0`) into a Rust application using the public `hodion` facade crate.
+This guide covers integrating **HODION** (`v1.0.0-rc.1`) into a Rust application using the public `hodion` facade crate.
 
-> **Maturity note:** `v0.1.0` is a developer preview implementing Phases 0–6. Core control-plane logic, `quinn` single-path migration, and `noq` Multipath QUIC scheduling are tested on macOS `aarch64` and simulated loopback impairment proxies. Physical multi-NIC roaming hardware validation, Linux `netns` CI runs, and an independent third-party cryptographic audit remain pre-`1.0` gates.
+> **Maturity note:** `v1.0.0-rc.1` is HODION's first production-hardened release candidate. Automated CI is green across `ubuntu-latest`, `macos-latest`, `windows-latest`, Linux `netns` + `tc netem`, MSRV `1.89`, `cargo-deny`, `cargo-audit`, and nightly `cargo-fuzz`. Only two external non-code gates remain before final `1.0.0`: independent third-party cryptographic audit sign-off ([docs/AUDIT_SCOPE.md](AUDIT_SCOPE.md)) and simultaneous physical dual-NIC field validation.
 
 ---
 

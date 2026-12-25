@@ -5,6 +5,7 @@
 <p><strong>Identity-addressed multipath communication for Rust.</strong><br/>One logical session across Wi-Fi, Ethernet, 5G, NATs, and relays.</p>
 
 <p>
+  <a href="https://github.com/Mohi1038/hodion/releases"><img src="https://img.shields.io/github/v/release/Mohi1038/hodion?include_prereleases&label=Release&color=38BDF8" alt="Release" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/ci.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/security.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/security.yml/badge.svg" alt="Security" /></a>
   <a href="https://github.com/Mohi1038/hodion/actions/workflows/fuzz.yml"><img src="https://github.com/Mohi1038/hodion/actions/workflows/fuzz.yml/badge.svg" alt="Fuzz" /></a>
@@ -55,6 +56,13 @@
 ---
 
 ## Quick Start
+
+Add HODION to your `Cargo.toml` (pre-crates.io release candidate):
+
+```toml
+[dependencies]
+hodion = { git = "https://github.com/Mohi1038/hodion", tag = "v1.0.0-rc.1" }
+```
 
 ```rust
 use std::sync::Arc;
@@ -123,7 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | **CI & supply chain** | GitHub Actions | **7/7 green:** `ubuntu`, `macos`, `windows`, `netns-lab`, `MSRV 1.89`, `cargo-deny`, `cargo-audit` |
 
 > [!NOTE]
-> **Status: `v0.1.0` Developer Preview (not yet `Production-ready`).**
+> **Status: `v1.0.0-rc.1` Production Release Candidate (frozen for final `1.0.0`).**
 > Only **two non-code external gates** remain before `1.0.0`: (1) independent third-party cryptographic audit sign-off ([docs/AUDIT_SCOPE.md](docs/AUDIT_SCOPE.md)) and (2) simultaneous physical dual-NIC field validation.
 
 <details>

@@ -1,6 +1,6 @@
 # ADR-0006: JAHR — Jitter-Aware Hedged & HoL-Guarded Multipath Scheduler
 
-- **Status:** Accepted & Implemented (`v0.1.0` post-preview / `Unreleased`)
+- **Status:** Accepted & Implemented (`v1.0.0-rc.1`)
 - **Date:** 2026-12-22
 - **Crates:** `hodion-core` (`adaptive_scheduler.rs`), `hodion` (`multipath.rs`)
 

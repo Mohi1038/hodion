@@ -67,8 +67,8 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 - Clear differentiation in events and docs between seamless migration (`Quic`/`MultipathQuic`) and reconnect-only recovery (`TcpTls`, if/when added).
 
 **Exit Criteria:**
-- *Verified (automated):* Active logical session migrates cleanly across fresh OS-interface-pinned loopback sockets (`lo0`) preserving open streams, and recovers with mutual Ed25519 re-authentication after **simulated** blackhole outages (`phase3_migration.rs`).
-- *Still pending on real hardware / Linux CI:* Physical Wi-Fi ↔ Ethernet / USB-tether transitions and automated Linux `netns` link-down tests with measured recovery times.
+- *Verified (automated):* Active logical session migrates cleanly across fresh OS-interface-pinned loopback sockets (`lo0`) preserving open streams, recovers with mutual Ed25519 re-authentication after simulated blackhole outages (`phase3_migration.rs`), and passes automated Linux `netns` `ip link down` failover in CI (`ubuntu-latest`, `779.6 ms` multipath vs. `3,654.1 ms` single-path on Linux 6.10 `netns`).
+- *Still pending on real dual-NIC hardware:* Simultaneous physical Wi-Fi ↔ Ethernet / USB-tether transitions (`examples/physical_dual_nic.rs` ready for 2nd host/NIC).
 
 ---
 
@@ -91,7 +91,7 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 ---
 
-## Phase 5 — Performance, Reliability Benchmarks & Hardening *(Implemented & Benchmarked — Simulated/Loopback; Real Multi-NIC & `cargo-fuzz` Pending)*
+## Phase 5 — Performance, Reliability Benchmarks & Hardening *(Completed — Real Multi-NIC Pending)*
 
 **Deliverables:**
 - Reproducible Criterion + Linux `netns` / `tc netem` benchmark suite measuring:
@@ -121,7 +121,22 @@ HODION is developed incrementally. Every phase must deliver real, testable, insp
 
 **Exit Criteria:**
 - *Verified:* Independent developer can integrate HODION from documentation, doc-tests, and examples; all offline checks pass on macOS `aarch64`.
-- *Pre-`1.0` gates remaining (not claimed `Production-ready`):* Physical multi-NIC roaming hardware validation, executing `scripts/netns_lab.sh` on Linux/CI, continuous `cargo-fuzz` runs, and an independent third-party cryptographic audit.
+- *Pre-`1.0` gates remaining (not claimed `Production-ready`):* Physical simultaneous dual-NIC roaming hardware validation and an independent third-party cryptographic audit.
+
+---
+
+## `v1.0.0-rc.1` — Production Release Candidate *(Completed)*
+
+**Deliverables:**
+- Autonomous `PathManager` & `MultipathNode` parity, signed LAN multicast discovery, RFC 5389 STUN + UDP hole punching, opaque encrypted relay (`HDR1`), `DynamicAuthPolicy` hot-reload, and hardened `KeyStore` (`0o600` files & macOS Keychain stdin).
+- Bounded fail-closed `ReplayCache` wired into `RelayServer` and `LanPeerLocator`; `RelayClient` idle-tunnel eviction; `soak_test` verified flat RSS/FDs.
+- Post-quantum TLS migration (`aws-lc-rs v1.20.0` + `X25519MLKEM768`) and `ed25519-dalek 3.0` (`curve25519-dalek >= 5.1.0`, resolving `RUSTSEC-2026-0620`).
+- **JAHR** adaptive hedged multipath scheduler (`AdaptiveHedgedScheduler`, [ADR-0006](docs/adr/0006-adaptive-hedged-scheduler.md)), windowed EWMA loss + derived `rtt_var` (`PathMetricsTracker`), and `MultipathSession::path_snapshots()` recovery-streak progression.
+- Continuous nightly `cargo-fuzz` (6 targets, 32.18M runs, 0 crashes), supply-chain CI (`cargo-deny` + `cargo-audit`), `windows-latest` CI, automated Linux `netns` + `tc netem` CI, and `.github/workflows/release.yml`.
+
+**Remaining External Gates for Final `v1.0.0`:**
+- Independent third-party cryptographic and security audit sign-off ([docs/AUDIT_SCOPE.md](docs/AUDIT_SCOPE.md)).
+- Simultaneous physical dual-NIC roaming hardware validation (`examples/physical_dual_nic.rs`).
 
 ---
 

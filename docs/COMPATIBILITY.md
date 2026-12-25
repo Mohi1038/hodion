@@ -1,6 +1,6 @@
 # Compatibility Matrix
 
-This document tracks toolchain, protocol, API versioning, and platform support guarantees for **HODION `v0.1.0`**.
+This document tracks toolchain, protocol, API versioning, and platform support guarantees for **HODION `v1.0.0-rc.1`**.
 
 ---
 
@@ -12,7 +12,7 @@ This document tracks toolchain, protocol, API versioning, and platform support g
 | **Edition** | Rust `2024` | Applied workspace-wide. |
 | **Unsafe code** | `#![forbid(unsafe_code)]` | Enforced in all 4 workspace crates; `unsafe_code = "deny"` at workspace level. |
 | **Verified toolchain** | `rustc 1.100.1` | macOS `aarch64` (Apple M4). |
-| **Versioning** | SemVer `0.1.x` | Pre-`1.0`: minor bumps (`0.2.0`, …) may contain breaking API changes with notes in [CHANGELOG.md](../CHANGELOG.md); patch bumps (`0.1.x`) stay backwards-compatible. |
+| **Versioning** | SemVer `1.0.0-rc.1` | Release candidate frozen for external cryptographic audit sign-off and simultaneous physical dual-NIC field validation prior to final `1.0.0`. |
 | **License** | `MIT OR Apache-2.0` | Dual-licensed across all workspace crates. |
 
 ---
